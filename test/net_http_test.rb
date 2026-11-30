@@ -11,15 +11,15 @@ require "base64"
 
 describe Down do
   # Serves a fixed raw HTTP response, for cases Puma won't produce.
-  def with_raw_server(response)
-    server = TCPServer.new("127.0.0.1", 0)
+  def with_raw_server(response, host: "127.0.0.1")
+    server = TCPServer.new(host, 0)
     thread = Thread.new do
       socket = server.accept
       nil until [nil, "\r\n"].include?(socket.gets)
       socket.write(response)
       socket.close
     end
-    yield "http://127.0.0.1:#{server.addr[1]}/"
+    yield "http://#{host.include?(":") ? "[#{host}]" : host}:#{server.addr[1]}/"
   ensure
     thread&.kill
     server&.close
@@ -374,10 +374,18 @@ describe Down do
       assert_kind_of Net::HTTPResponse, error.response
     end
 
-    it "raises response error on not modified" do
-      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/status/304") }
-      assert_equal "304 Not Modified", error.message
-      assert_kind_of Net::HTTPNotModified, error.response
+    it "raises on not modified" do
+      assert_raises(Down::NotModified) { Down::NetHttp.download("#{$httpbin}/status/304") }
+    end
+
+    it "doesn't convert exceptions raised by given procs" do
+      assert_raises(IOError) do
+        Down::NetHttp.download("#{$httpbin}/bytes/100", progress_proc: -> (*) { raise IOError })
+      end
+
+      assert_raises(Errno::ENOSPC) do
+        Down::NetHttp.download("#{$httpbin}/bytes/100", content_length_proc: -> (*) { raise Errno::ENOSPC })
+      end
     end
 
     it "raises response error on redirects without location" do
@@ -734,6 +742,31 @@ describe Down do
   end
 
   %i[download open].each do |method|
+    describe "##{method}" do
+      it "raises on unknown options" do
+        assert_raises(ArgumentError) { Down::NetHttp.send(method, "#{$httpbin}/get", foo: "bar") }
+        assert_raises(ArgumentError) { Down::NetHttp.send(method, "#{$httpbin}/get", "User-Agent" => "Custom") }
+      end
+
+      it "raises connection error when body is shorter than Content-Length" do
+        with_raw_server("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc") do |url|
+          assert_raises(Down::ConnectionError) { Down::NetHttp.send(method, url).read }
+        end
+      end
+
+      it "accepts IPv6 hosts" do
+        begin
+          TCPServer.new("::1", 0).close
+        rescue SystemCallError, SocketError
+          skip "IPv6 loopback is not available"
+        end
+
+        with_raw_server("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc", host: "::1") do |url|
+          assert_equal "abc", Down::NetHttp.send(method, url).read
+        end
+      end
+    end
+
     describe "##{method} without :allow_private" do
       before do
         @port = URI($httpbin).port
@@ -776,6 +809,21 @@ describe Down do
         # host doesn't exist, so the request succeeds only if we connect to the resolved address
         io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/relative-redirect/1", allow_private: false)
         assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
+      end
+
+      it "tries the next address when one cannot be reached" do
+        # 192.0.2.1 is reserved for documentation, so nothing listens there
+        Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("192.0.2.1", 0), Addrinfo.tcp("127.0.0.1", 0)])
+        Down::NetHttp.any_instance.stubs(:public_address?).returns(true)
+
+        io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", allow_private: false, open_timeout: 0.2)
+        assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
+
+        Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("192.0.2.1", 0)])
+
+        assert_raises(Down::ConnectionError) do
+          Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", allow_private: false, open_timeout: 0.2)
+        end
       end
 
       it "raises connection errors when host cannot be resolved" do

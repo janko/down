@@ -1,6 +1,6 @@
 ## HEAD
 
-* Add `:allow_private` option to `Down::NetHttp` and `Down::Httpx`, which when set to `false` refuses URLs and redirects that resolve to non-public IP addresses by raising `Down::ForbiddenAddress`, and makes `Down::NetHttp` connect to the checked IP address (@janko)
+* Add `:allow_private` option to `Down::NetHttp` and `Down::Httpx`, which when set to `false` refuses URLs and redirects that resolve to non-public IP addresses by raising `Down::ForbiddenAddress`, and makes `Down::NetHttp` connect to the checked IP addresses (@janko)
 
 * Raise `ArgumentError` in `Down::Http` when `:allow_private` option is set to `false`, as it's not supported there (@janko)
 
@@ -20,7 +20,19 @@
 
 * Add `:ssl_min_version`, `:ssl_max_version`, `:proxy_http_basic_authentication` and `proxy: false` options to `Down::NetHttp#open` (@janko)
 
-* Ignore unknown options in `Down::NetHttp#download` instead of raising `ArgumentError`, like `Down::NetHttp#open` does (@janko)
+* Raise `ArgumentError` on unknown options in `Down::NetHttp#open`, like `Down::NetHttp#download` did, instead of ignoring them (@janko)
+
+* Raise `ArgumentError` in `Down::NetHttp#download` on open-uri options that aren't supported anymore, such as `:encoding` or request headers passed as top-level string keys (@janko)
+
+* Raise `Down::NotModified` in `Down::NetHttp#download` on `304 Not Modified` responses, like `Down::NetHttp#open` does (@janko)
+
+* Raise `Down::ConnectionError` in `Down::NetHttp` when the response body is shorter than the `Content-Length` header, instead of returning truncated content (@janko)
+
+* Stop converting exceptions raised by `:progress_proc` and `:content_length_proc` in `Down::NetHttp#download` into `Down::ConnectionError` (@janko)
+
+* Fix `Down::NetHttp#open` failing to connect to IPv6 address URLs (@janko)
+
+* Move `base64` from runtime to development dependencies, as it's only used in tests (@janko)
 
 ## 6.0.0 (2026-11-22)
 

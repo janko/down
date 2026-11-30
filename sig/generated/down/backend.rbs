@@ -21,6 +21,10 @@ module Down
     # : (Tempfile tempfile, String? destination) -> Tempfile?
     def download_result: (Tempfile tempfile, String? destination) -> Tempfile?
 
+    # Raises an exception for exceeded maximum size.
+    # : (Integer size, Integer max_size) -> bot
+    def too_large!: (Integer size, Integer max_size) -> bot
+
     # : [V] (Enumerable[[String, V]] response_headers) -> Hash[String, V]
     def normalize_headers: [V] (Enumerable[[ String, V ]] response_headers) -> Hash[String, V]
   end

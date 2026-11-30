@@ -1,6 +1,7 @@
 # frozen-string-literal: true
 
-require "net/https"
+require "net/http"
+require "openssl"
 require "addressable/uri"
 
 require "down/backend"
@@ -100,54 +101,45 @@ module Down
       progress_proc       = options.delete(:progress_proc)
       content_length_proc = options.delete(:content_length_proc)
       destination         = options.delete(:destination)
-      uri_normalizer      = options.delete(:uri_normalizer)
       extension           = options.delete(:extension)
       tempfile_name       = options.delete(:tempfile_name)
 
-      uri = ensure_uri(normalize_uri(url, uri_normalizer:))
+      io = open(url, **options, rewindable: false)
 
-      tempfile = nil #: Tempfile?
-      response = nil #: Net::HTTPResponse?
-
-      # :max_redirects comes from DEFAULT_OPTIONS
-      net_http_request(uri, **options) do |resp| # steep:ignore
-        response = resp
-
-        response_error!(resp) unless resp.is_a?(Net::HTTPSuccess)
+      begin
+        response = io.data[:response] #: Net::HTTPResponse
 
         # Raise an exception early if the file is too large.
-        content_length = resp["Content-Length"]&.to_i
+        content_length = response["Content-Length"]&.to_i
         too_large!(content_length, max_size) if content_length && max_size && content_length > max_size
         content_length_proc&.call(content_length)
 
-        extname = extension ? ".#{extension}" : File.extname(resp.uri&.path.to_s)
-        file = tempfile = Tempfile.new([tempfile_name || "down-net_http", extname], binmode: true)
-        size = 0
+        extname  = extension ? ".#{extension}" : File.extname(response.uri&.path.to_s)
+        tempfile = Tempfile.new([tempfile_name || "down-net_http", extname], binmode: true)
 
-        resp.read_body do |chunk|
-          file.write(chunk)
-          size += chunk.bytesize
+        io.each_chunk do |chunk|
+          tempfile.write(chunk)
 
-          too_large!(size, max_size) if max_size && size > max_size
-          progress_proc&.call(size)
+          too_large!(tempfile.size, max_size) if max_size && tempfile.size > max_size
+          progress_proc&.call(tempfile.size)
         end
+
+        tempfile.open # flush written content
+
+        tempfile = tempfile.extend(Down::NetHttp::DownloadedFile) #: Tempfile & Down::NetHttp::DownloadedFile
+        tempfile.url     = response.uri.to_s
+        tempfile.headers = normalize_headers(response.each_header)
+
+        # read content in the encoding specified by the charset
+        tempfile.set_encoding(find_encoding(tempfile.charset) || Encoding::BINARY)
+
+        download_result(tempfile, destination) #: downloaded_file?
+      rescue
+        tempfile&.close!
+        raise
+      ensure
+        io.close # close HTTP connection
       end
-
-      fail Down::Error, "no response received" unless tempfile && response
-
-      tempfile.open # flush written content
-
-      tempfile = tempfile.extend(Down::NetHttp::DownloadedFile) #: Tempfile & Down::NetHttp::DownloadedFile
-      tempfile.url     = response.uri.to_s
-      tempfile.headers = normalize_headers(response.each_header)
-
-      # read content in the encoding specified by the charset
-      tempfile.set_encoding(find_encoding(tempfile.charset) || Encoding::BINARY)
-
-      download_result(tempfile, destination) #: downloaded_file?
-    rescue
-      tempfile&.close!
-      raise
     end
 
     # Starts retrieving the remote file using Net::HTTP and returns an IO-like
@@ -157,6 +149,7 @@ module Down
       options = merge_options(@options, ...)
 
       uri_normalizer = options.delete(:uri_normalizer)
+      rewindable     = options.delete(:rewindable) { true }
 
       uri = ensure_uri(normalize_uri(url, uri_normalizer:))
 
@@ -182,7 +175,7 @@ module Down
         chunks:     enum_for(:stream_body, response),
         size:       content_length(response),
         encoding:   response.type_params["charset"],
-        rewindable: options.fetch(:rewindable, true),
+        rewindable: rewindable,
         on_close:   -> { request.resume }, # close HTTP connnection
         data: {
           status:   response.code.to_i,
@@ -255,11 +248,13 @@ module Down
 
     # Makes a single Net::HTTP request. Yields the response before its body is
     # read, unless it's a redirect that should be followed.
-    #: (URI::Generic uri, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
-    def net_http_response(uri, **options)
+    #: (URI::Generic uri, ?allow_private: bool, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
+    def net_http_response(uri, allow_private: true, **options)
       http, request = create_net_http(uri, **options)
 
-      http.start do
+      start_connection(http, allow_private:)
+
+      begin
         http.request(request) do |response|
           unless redirect?(response)
             yield response
@@ -269,9 +264,34 @@ module Down
             response.instance_variable_set("@read", true)
           end
         end
+      ensure
+        http.finish if http.started?
       end
     rescue => exception
       request_error!(exception)
+    end
+
+    # Opens the connection. When private addresses aren't allowed, we connect
+    # to an address we've checked, so that the host cannot resolve to a
+    # different one when connecting. If it cannot be reached, the next one is
+    # tried, like Net::HTTP does when it resolves the host itself.
+    #: (Net::HTTP http, allow_private: bool) -> void
+    def start_connection(http, allow_private:)
+      addresses = public_addresses(http.address, timeout: http.open_timeout) unless allow_private
+
+      # a proxy resolves the host itself
+      if addresses.nil? || http.proxy?
+        http.start
+        return
+      end
+
+      addresses.each do |address|
+        http.ipaddr = address
+        http.start
+        break
+      rescue SystemCallError, Net::OpenTimeout
+        raise if address == addresses.last
+      end
     end
 
     # Returns whether the response is a redirect that can be followed.
@@ -340,20 +360,20 @@ module Down
     end
 
     # Build a Net::HTTP object for making a request.
-    #: (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [String | URI::Generic, String?, String?]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [String?, String?]?, ?allow_private: bool, **untyped) -> [Net::HTTP, Net::HTTP::Get]
-    def create_net_http(uri, proxy: nil, proxy_http_basic_authentication: nil, ssl_verify_mode: nil, ssl_ca_cert: nil, ssl_min_version: nil, ssl_max_version: nil, read_timeout: nil, open_timeout: nil, headers: {}, http_basic_authentication: nil, allow_private: true, **)
+    #: (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [String | URI::Generic, String?, String?]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [String?, String?]?) -> [Net::HTTP, Net::HTTP::Get]
+    def create_net_http(uri, proxy: nil, proxy_http_basic_authentication: nil, ssl_verify_mode: nil, ssl_ca_cert: nil, ssl_min_version: nil, ssl_max_version: nil, read_timeout: nil, open_timeout: nil, headers: {}, http_basic_authentication: nil)
       if proxy_http_basic_authentication
         proxy, proxy_user, proxy_password = proxy_http_basic_authentication
       end
 
       if proxy == false
-        http = Net::HTTP.new(uri.host.to_s, uri.port, nil) # don't use the proxy from environment variables
+        http = Net::HTTP.new(uri.hostname.to_s, uri.port, nil) # don't use the proxy from environment variables
       elsif proxy.is_a?(String) || proxy.is_a?(URI::Generic)
         proxy = URI(proxy)
         http_class = Net::HTTP::Proxy(proxy.hostname, proxy.port, proxy_user || proxy.user, proxy_password || proxy.password)
-        http = http_class.new(uri.host, uri.port)
+        http = http_class.new(uri.hostname.to_s, uri.port)
       else
-        http = Net::HTTP.new(uri.host.to_s, uri.port)
+        http = Net::HTTP.new(uri.hostname.to_s, uri.port)
       end
 
       # Handle SSL parameters.
@@ -375,13 +395,7 @@ module Down
 
       http.read_timeout = read_timeout
       http.open_timeout = open_timeout
-
-      unless allow_private
-        address = public_address(uri.hostname.to_s, timeout: open_timeout)
-        # Connect to the address we've checked, so that the host cannot resolve
-        # to a different one when connecting. A proxy resolves the host itself.
-        http.ipaddr = address unless http.proxy?
-      end
+      http.ignore_eof   = false # fail when the body is shorter than Content-Length
 
       get = Net::HTTP::Get.new(uri, headers.to_h)
 
@@ -391,16 +405,18 @@ module Down
       [http, get]
     end
 
-    # Resolves the host and returns the first IP address that's publicly
-    # routable, raising an exception if there is none.
-    #: (String host, ?timeout: Numeric?) -> String
-    def public_address(host, timeout: nil)
+    # Resolves the host and returns its IP addresses that are publicly
+    # routable, raising an exception if there are none.
+    #: (String host, ?timeout: Numeric?) -> Array[String]
+    def public_addresses(host, timeout: nil)
       addresses = Timeout.timeout(timeout, Net::OpenTimeout) do
         Addrinfo.getaddrinfo(host, nil, nil, :STREAM).map(&:ip_address)
       end
 
-      addresses.find { |address| public_address?(address) } or
-        raise Down::ForbiddenAddress, "#{host} doesn't resolve to a public IP address"
+      addresses = addresses.uniq.select { |address| public_address?(address) }
+      raise Down::ForbiddenAddress, "#{host} doesn't resolve to a public IP address" if addresses.empty?
+
+      addresses
     end
 
     # Returns whether the IP address is publicly routable, as opposed to
@@ -419,12 +435,6 @@ module Down
       NON_PUBLIC_RANGES.none? { |range| range.include?(ipv4) }
     rescue IPAddr::InvalidAddressError
       false
-    end
-
-    # Raises an exception for exceeded maximum size.
-    #: (Integer size, Integer max_size) -> bot
-    def too_large!(size, max_size)
-      raise Down::TooLarge, "file is too large (#{size/1024/1024}MB, max is #{max_size/1024/1024}MB)"
     end
 
     # Yields chunks of the response body to the block.

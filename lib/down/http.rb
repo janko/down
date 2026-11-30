@@ -43,7 +43,7 @@ module Down
       content_length_proc&.call(content_length) if content_length
 
       if max_size && content_length && content_length > max_size
-        raise Down::TooLarge, "file is too large (#{content_length/1024/1024}MB, max is #{max_size/1024/1024}MB)"
+        too_large!(content_length, max_size)
       end
 
       extname  = extension ? ".#{extension}" : File.extname(response.uri.path)
@@ -56,7 +56,7 @@ module Down
         progress_proc&.call(tempfile.size)
 
         if max_size && tempfile.size > max_size
-          raise Down::TooLarge, "file is too large (#{tempfile.size/1024/1024}MB, max is #{max_size/1024/1024}MB)"
+          too_large!(tempfile.size, max_size)
         end
       end
 

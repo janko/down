@@ -48,8 +48,15 @@ module Down
 
     # Makes a single Net::HTTP request. Yields the response before its body is
     # read, unless it's a redirect that should be followed.
-    # : (URI::Generic uri, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
-    def net_http_response: (URI::Generic uri, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
+    # : (URI::Generic uri, ?allow_private: bool, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
+    def net_http_response: (URI::Generic uri, ?allow_private: bool, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
+
+    # Opens the connection. When private addresses aren't allowed, we connect
+    # to an address we've checked, so that the host cannot resolve to a
+    # different one when connecting. If it cannot be reached, the next one is
+    # tried, like Net::HTTP does when it resolves the host itself.
+    # : (Net::HTTP http, allow_private: bool) -> void
+    def start_connection: (Net::HTTP http, allow_private: bool) -> void
 
     # Returns whether the response is a redirect that can be followed.
     # : (Net::HTTPResponse response) -> bool
@@ -82,22 +89,18 @@ module Down
     def same_origin?: (URI::Generic uri, URI::Generic other_uri) -> bool
 
     # Build a Net::HTTP object for making a request.
-    # : (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [String | URI::Generic, String?, String?]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [String?, String?]?, ?allow_private: bool, **untyped) -> [Net::HTTP, Net::HTTP::Get]
-    def create_net_http: (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [ String | URI::Generic, String?, String? ]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [ String?, String? ]?, ?allow_private: bool, **untyped) -> [ Net::HTTP, Net::HTTP::Get ]
+    # : (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [String | URI::Generic, String?, String?]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [String?, String?]?) -> [Net::HTTP, Net::HTTP::Get]
+    def create_net_http: (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [ String | URI::Generic, String?, String? ]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [ String?, String? ]?) -> [ Net::HTTP, Net::HTTP::Get ]
 
-    # Resolves the host and returns the first IP address that's publicly
-    # routable, raising an exception if there is none.
-    # : (String host, ?timeout: Numeric?) -> String
-    def public_address: (String host, ?timeout: Numeric?) -> String
+    # Resolves the host and returns its IP addresses that are publicly
+    # routable, raising an exception if there are none.
+    # : (String host, ?timeout: Numeric?) -> Array[String]
+    def public_addresses: (String host, ?timeout: Numeric?) -> Array[String]
 
     # Returns whether the IP address is publicly routable, as opposed to
     # loopback, private, link-local and other special-purpose addresses.
     # : (String address) -> bool
     def public_address?: (String address) -> bool
-
-    # Raises an exception for exceeded maximum size.
-    # : (Integer size, Integer max_size) -> bot
-    def too_large!: (Integer size, Integer max_size) -> bot
 
     # Yields chunks of the response body to the block.
     # : (Net::HTTPResponse response) { (String) -> void } -> void

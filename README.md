@@ -307,10 +307,9 @@ rescue Down::ResponseError => exception
 end
 ```
 
-`Down::NotModified` is raised by `Down::NetHttp.open` when the server returns a
+`Down::NotModified` is raised by `Down::NetHttp` when the server returns a
 `304 Not Modified` response, which happens when you send conditional request
 headers such as `If-None-Match` or `If-Modified-Since`.
-`Down::NetHttp.download` raises a `Down::ResponseError` in that case.
 
 `Down::ForbiddenAddress` is raised when the [`:allow_private`](#internal-addresses)
 option is disabled and the URL or a redirect points to a non-public IP address.
@@ -369,7 +368,8 @@ io #=> #<Down::ChunkedIO ...>
 ```
 
 `Down::NetHttp.download` and `Down::NetHttp.open` make the request in the same
-way, so they accept the same request options. The `Tempfile` returned by
+way, so they accept the same request options, and raise an `ArgumentError` for
+unknown ones. The `Tempfile` returned by
 `Down::NetHttp.download` is given the extension from the URL, and in addition
 to the common [metadata](#metadata) it responds to `#url` (the URL after
 redirects) and `#headers` (response headers).

@@ -39,6 +39,12 @@ module Down
       nil
     end
 
+    # Raises an exception for exceeded maximum size.
+    #: (Integer size, Integer max_size) -> bot
+    def too_large!(size, max_size)
+      raise Down::TooLarge, "file is too large (#{size/1024/1024}MB, max is #{max_size/1024/1024}MB)"
+    end
+
     #: [V] (Enumerable[[String, V]] response_headers) -> Hash[String, V]
     def normalize_headers(response_headers)
       response_headers.to_h do |downcased_name, value|
