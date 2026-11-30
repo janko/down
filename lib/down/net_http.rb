@@ -7,9 +7,6 @@ require "addressable/uri"
 require "down/backend"
 
 require "tempfile"
-require "socket"
-require "ipaddr"
-require "timeout"
 
 module Down
   # Provides streaming downloads implemented with Net::HTTP.
@@ -25,56 +22,11 @@ module Down
     DECODED_ENCODINGS = %w[gzip x-gzip deflate].freeze #: Array[String]
     private_constant :DECODED_ENCODINGS
 
-    # Special-purpose address ranges that aren't publicly routable, which are
-    # refused when the :allow_private option is disabled.
-    #
-    # https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml
-    # https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml
-    NON_PUBLIC_RANGES = [
-      "0.0.0.0/8",       # current network
-      "10.0.0.0/8",      # private network
-      "100.64.0.0/10",   # shared address space (carrier-grade NAT)
-      "127.0.0.0/8",     # loopback
-      "169.254.0.0/16",  # link-local
-      "172.16.0.0/12",   # private network
-      "192.0.0.0/24",    # IETF protocol assignments
-      "192.0.2.0/24",    # documentation (TEST-NET-1)
-      "192.88.99.0/24",  # 6to4 relay anycast
-      "192.168.0.0/16",  # private network
-      "198.18.0.0/15",   # benchmarking
-      "198.51.100.0/24", # documentation (TEST-NET-2)
-      "203.0.113.0/24",  # documentation (TEST-NET-3)
-      "224.0.0.0/4",     # multicast
-      "240.0.0.0/4",     # reserved, includes broadcast
-      "::/128",          # unspecified address
-      "::1/128",         # loopback
-      "64:ff9b:1::/48",  # local-use IPv4/IPv6 translation
-      "100::/64",        # discard-only
-      "100:0:0:1::/64",  # dummy prefix
-      "2001::/32",       # Teredo
-      "2001:2::/48",     # benchmarking
-      "2001:10::/28",    # ORCHID
-      "2001:20::/28",    # ORCHIDv2
-      "2001:db8::/32",   # documentation
-      "3fff::/20",       # documentation
-      "5f00::/16",       # segment routing
-      "fc00::/7",        # unique local
-      "fe80::/10",       # link-local
-      "fec0::/10",       # site-local
-      "ff00::/8",        # multicast
-    ].map { |range| IPAddr.new(range) }.freeze #: Array[IPAddr]
-    private_constant :NON_PUBLIC_RANGES
-
-    # IPv6 ranges that embed an IPv4 address, which is the one that gets
-    # checked. Values are positions of the IPv4 address from the right.
-    EMBEDDED_IPV4_RANGES = {
-      "::/96"           => 0,  # IPv4-compatible
-      "::ffff:0:0/96"   => 0,  # IPv4-mapped
-      "::ffff:0:0:0/96" => 0,  # IPv4-translated
-      "64:ff9b::/96"    => 0,  # NAT64
-      "2002::/16"       => 80, # 6to4
-    }.transform_keys { |range| IPAddr.new(range) }.freeze #: Hash[IPAddr, Integer]
-    private_constant :EMBEDDED_IPV4_RANGES
+    # Options that only #download accepts.
+    DOWNLOAD_OPTIONS = %i[
+      max_size progress_proc content_length_proc destination extension tempfile_name
+    ].freeze #: Array[Symbol]
+    private_constant :DOWNLOAD_OPTIONS
 
     DEFAULT_OPTIONS = {
       headers:        { "User-Agent" => "Down/#{Down::VERSION}" }.freeze,
@@ -147,7 +99,8 @@ module Down
     # object which downloads the response body on-demand.
     #: (url url, ?rewindable: bool, ?headers: Hash[String, String], ?max_redirects: Integer, ?auth_on_redirect: bool, ?allow_private: bool, ?proxy: (String | URI::Generic | bool)?, **untyped) -> ChunkedIO
     def open(url, ...)
-      options = merge_options(@options, ...)
+      # #download options the backend was initialized with don't apply here
+      options = merge_options(@options.except(*DOWNLOAD_OPTIONS), ...)
 
       uri_normalizer = options.delete(:uri_normalizer)
       rewindable     = options.delete(:rewindable) { true }
@@ -164,12 +117,10 @@ module Down
 
       response = request.resume
 
-      if response.is_a?(Net::HTTPNotModified)
+      unless response.is_a?(Net::HTTPSuccess)
         request.resume # close HTTP connection
-        raise Down::NotModified
+        response_error!(response)
       end
-
-      response_error!(response) unless response.is_a?(Net::HTTPSuccess)
 
       # Build an IO-like object that will retrieve response body on-demand.
       Down::ChunkedIO.new(
@@ -275,24 +226,49 @@ module Down
     # Opens the connection. When private addresses aren't allowed, we connect
     # to an address we've checked, so that the host cannot resolve to a
     # different one when connecting. If it cannot be reached, the next one is
-    # tried, like Net::HTTP does when it resolves the host itself.
+    # tried, like Net::HTTP does when it resolves the host itself. The open
+    # timeout applies to resolving the host and trying all of its addresses
+    # together, as the host decides how many of them there are. The remaining
+    # time is divided between addresses that are left, so that one unreachable
+    # address doesn't use all of it.
     #: (Net::HTTP http, allow_private: bool) -> void
     def start_connection(http, allow_private:)
-      addresses = public_addresses(http.address, timeout: http.open_timeout) unless allow_private
-
-      # a proxy resolves the host itself
-      if addresses.nil? || http.proxy?
+      if allow_private
         http.start
         return
       end
 
-      addresses.each do |address|
+      open_timeout = http.open_timeout
+      deadline     = monotonic_time + open_timeout if open_timeout
+
+      addresses = Utils.public_addresses(http.address, timeout: open_timeout)
+
+      # a proxy resolves the host itself
+      if http.proxy?
+        http.start
+        return
+      end
+
+      addresses.each_with_index do |address, index|
+        if deadline
+          remaining = deadline - monotonic_time
+          raise Net::OpenTimeout if remaining <= 0
+          http.open_timeout = remaining / (addresses.size - index)
+        end
+
         http.ipaddr = address
         http.start
         break
       rescue SystemCallError, Net::OpenTimeout
         raise if address == addresses.last
+      ensure
+        http.open_timeout = open_timeout
       end
+    end
+
+    #: () -> Float
+    def monotonic_time
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
     # Returns whether the response is a redirect that can be followed.
@@ -406,38 +382,6 @@ module Down
       [http, get]
     end
 
-    # Resolves the host and returns its IP addresses that are publicly
-    # routable, raising an exception if there are none.
-    #: (String host, ?timeout: Numeric?) -> Array[String]
-    def public_addresses(host, timeout: nil)
-      addresses = Timeout.timeout(timeout, Net::OpenTimeout) do
-        Addrinfo.getaddrinfo(host, nil, nil, :STREAM).map(&:ip_address)
-      end
-
-      addresses = addresses.uniq.select { |address| public_address?(address) }
-      raise Down::ForbiddenAddress, "#{host} doesn't resolve to a public IP address" if addresses.empty?
-
-      addresses
-    end
-
-    # Returns whether the IP address is publicly routable, as opposed to
-    # loopback, private, link-local and other special-purpose addresses.
-    #: (String address) -> bool
-    def public_address?(address)
-      ip = IPAddr.new(address.sub(/%.*\z/, "")) # strip IPv6 zone identifier
-
-      return false if NON_PUBLIC_RANGES.any? { |range| range.include?(ip) }
-
-      _, position = EMBEDDED_IPV4_RANGES.find { |range, _| range.include?(ip) }
-      return true unless position
-
-      ipv4 = IPAddr.new_ntoh([(ip.to_i >> position) & 0xffffffff].pack("N"))
-
-      NON_PUBLIC_RANGES.none? { |range| range.include?(ipv4) }
-    rescue IPAddr::InvalidAddressError
-      false
-    end
-
     # Yields chunks of the response body to the block.
     #: (Net::HTTPResponse response) { (String) -> void } -> void
     def stream_body(response, &)
@@ -495,6 +439,7 @@ module Down
       error_message = "#{code} #{message}"
 
       case response.code.to_i
+      when 304      then raise Down::NotModified.new(error_message, response)
       when 404      then raise Down::NotFound.new(error_message, response)
       when 400..499 then raise Down::ClientError.new(error_message, response)
       when 500..599 then raise Down::ServerError.new(error_message, response)

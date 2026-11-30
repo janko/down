@@ -77,11 +77,11 @@ Down.open("http://example.com/image.jpg", allow_private: false)
 Down.backend Down::NetHttp.new(allow_private: false)
 ```
 
-The option is supported by `Down::NetHttp` and `Down::Httpx` (which uses HTTPX's
-[`:ssrf_filter` plugin][httpx ssrf_filter]). `Down::Http` raises an
-`ArgumentError` when it's set to `false`. When `Down::NetHttp` makes the request
-through a proxy, it's the proxy that resolves the host, so Down can only check
-the address the host resolves to locally.
+The option is supported by all backends (`Down::Httpx` uses HTTPX's
+[`:ssrf_filter` plugin][httpx ssrf_filter]). When the request is made through a
+proxy, it's the proxy that resolves the host and connects to it. In that case
+`Down::NetHttp` can only check the address the host resolves to locally, while
+`Down::Http` raises an `ArgumentError`.
 
 ### Destination
 
@@ -286,8 +286,8 @@ the `Down::Error` subclasses. This is Down's exception hierarchy:
   * `Down::TooLarge`
   * `Down::InvalidUrl`
   * `Down::TooManyRedirects`
-  * `Down::NotModified`
   * `Down::ResponseError`
+    * `Down::NotModified`
     * `Down::ClientError`
       * `Down::NotFound`
     * `Down::ServerError`
@@ -297,7 +297,8 @@ the `Down::Error` subclasses. This is Down's exception hierarchy:
   * `Down::SSLError`
 
 `Down::ResponseError` and its subclasses expose the backend's response object,
-so you can inspect the status, headers or body of the failed response:
+so you can inspect the status and headers of the failed response. `Down::NetHttp`
+closes the connection before raising, so the response body isn't available:
 
 ```rb
 begin
@@ -307,9 +308,9 @@ rescue Down::ResponseError => exception
 end
 ```
 
-`Down::NotModified` is raised by `Down::NetHttp` when the server returns a
-`304 Not Modified` response, which happens when you send conditional request
-headers such as `If-None-Match` or `If-Modified-Since`.
+`Down::NotModified` is raised when the server returns a `304 Not Modified`
+response, which happens when you send conditional request headers such as
+`If-None-Match` or `If-Modified-Since`.
 
 `Down::ForbiddenAddress` is raised when the [`:allow_private`](#internal-addresses)
 option is disabled and the URL or a redirect points to a non-public IP address.

@@ -102,17 +102,26 @@ module Down
     end
 
     #: (HTTP::verb | String method, url url, ?allow_private: bool, **untyped) ?{ ((HTTP::Session | HTTP::Client)) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
-    def send_request(method, url, allow_private: true, **, &block)
-      # fail loudly instead of making an unprotected request
-      raise ArgumentError, "Down::Http doesn't support disabling the :allow_private option, use Down::NetHttp or Down::Httpx instead" unless allow_private
-
+    def send_request(method, url, allow_private: true, **options, &block)
       uri = HTTP::URI.parse(url)
 
       client = @client
       client = client.basic_auth(user: uri.user.to_s, pass: uri.password.to_s) if uri.user || uri.password
       client = block.call(client) if block
 
-      client.request(method, url, **)
+      unless allow_private
+        # a proxy would be the one connecting to the host, so fail loudly
+        # instead of making a request we cannot check
+        if options[:proxy]&.any? || client.default_options.proxy.any?
+          raise ArgumentError, "Down::Http doesn't support disabling the :allow_private option when using a proxy"
+        end
+
+        # each connection is opened by this socket class, including the ones
+        # for redirects
+        options[:socket_class] = PublicSocket
+      end
+
+      client.request(method, url, **options)
     rescue => exception
       request_error!(exception)
     end
@@ -133,6 +142,7 @@ module Down
       message = response.status.to_s
 
       case response.code
+      when 304      then raise Down::NotModified.new(message, response)
       when 404      then raise Down::NotFound.new(message, response)
       when 400..499 then raise Down::ClientError.new(message, response)
       when 500..599 then raise Down::ServerError.new(message, response)
@@ -162,6 +172,35 @@ module Down
     #: () -> Array[singleton(Exception)]
     def invalid_url_errors
       defined?(HTTP::URI::InvalidError) ? [HTTP::URI::InvalidError] : []
+    end
+
+    # Connects only to IP addresses that are publicly routable. It resolves
+    # the host itself and connects to an address it has checked, so that the
+    # host cannot resolve to a different one when connecting.
+    class PublicSocket < TCPSocket
+      # Tries addresses of the host until one can be reached. The connect
+      # timeout applies to resolving the host and trying all of its addresses
+      # together, as the host decides how many of them there are.
+      #: (String host, Integer port, ?connect_timeout: Numeric?) -> PublicSocket
+      def self.open(host, port, connect_timeout: nil)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + connect_timeout if connect_timeout
+
+        addresses = Utils.public_addresses(host, timeout: connect_timeout)
+
+        addresses.each_with_index do |address, index|
+          if deadline
+            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            raise IO::TimeoutError, "Connect timed out!" if remaining <= 0
+            timeout = remaining / (addresses.size - index)
+          end
+
+          return new(address, port, connect_timeout: timeout) # steep:ignore
+        rescue SystemCallError, IO::TimeoutError
+          raise if address == addresses.last
+        end
+
+        raise Down::ForbiddenAddress, "#{host} doesn't resolve to a public IP address" # never reached
+      end
     end
 
     # Defines some additional attributes for the returned Tempfile.

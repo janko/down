@@ -422,6 +422,15 @@ describe Down do
     end
 
     it "raises on not modified" do
+      error = assert_raises(Down::NotModified) { Down::NetHttp.download("#{$httpbin}/status/304") }
+      assert_equal "304 Not Modified", error.message
+      assert_kind_of Net::HTTPNotModified, error.response
+    end
+
+    it "closes the connection on HTTP error responses" do
+      Net::HTTP.any_instance.expects(:do_finish).times(2)
+
+      assert_raises(Down::NotFound) { Down::NetHttp.download("#{$httpbin}/status/404") }
       assert_raises(Down::NotModified) { Down::NetHttp.download("#{$httpbin}/status/304") }
     end
 
@@ -761,8 +770,27 @@ describe Down do
       assert_kind_of Net::HTTPRedirection, error.response
     end
 
-    it "raises on redirect not modfied" do
+    it "raises on #download options" do
+      assert_raises(ArgumentError) { Down::NetHttp.open("#{$httpbin}/bytes/100", max_size: 5) }
+    end
+
+    it "ignores #download options the backend was initialized with" do
+      net_http = Down::NetHttp.new(max_size: 5, extension: "txt")
+      io = net_http.open("#{$httpbin}/bytes/100")
+      assert_equal 100, io.size
+    end
+
+    it "closes the connection on HTTP error responses" do
+      Net::HTTP.any_instance.expects(:do_finish).times(2)
+
+      assert_raises(Down::NotFound) { Down::NetHttp.open("#{$httpbin}/status/404") }
       assert_raises(Down::NotModified) { Down::NetHttp.open("#{$httpbin}/status/304") }
+    end
+
+    it "raises on not modified" do
+      error = assert_raises(Down::NotModified) { Down::NetHttp.open("#{$httpbin}/status/304") }
+      assert_equal "304 Not Modified", error.message
+      assert_kind_of Net::HTTPNotModified, error.response
     end
 
     it "raises on connection errors" do
@@ -865,7 +893,7 @@ describe Down do
       end
 
       it "verifies the certificate against the host when connecting to a checked address" do
-        Down::NetHttp.any_instance.stubs(:public_address?).returns(true)
+        Down::Utils.stubs(:public_address?).returns(true)
 
         with_tls_server do |url, cert_path|
           assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: cert_path, allow_private: false).read
@@ -906,7 +934,7 @@ describe Down do
 
       it "refuses redirects to non-public addresses" do
         # allow only the initial request
-        Down::NetHttp.any_instance.stubs(:public_address?).returns(true).then.returns(false)
+        Down::Utils.stubs(:public_address?).returns(true).then.returns(false)
 
         assert_raises(Down::ForbiddenAddress) do
           Down::NetHttp.send(method, "http://127.0.0.1:#{@port}/redirect/1", allow_private: false)
@@ -915,8 +943,8 @@ describe Down do
 
       it "connects to the address that was checked" do
         Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("10.0.0.1", 0), Addrinfo.tcp("127.0.0.1", 0)])
-        Down::NetHttp.any_instance.stubs(:public_address?).with("10.0.0.1").returns(false)
-        Down::NetHttp.any_instance.stubs(:public_address?).with("127.0.0.1").returns(true)
+        Down::Utils.stubs(:public_address?).with("10.0.0.1").returns(false)
+        Down::Utils.stubs(:public_address?).with("127.0.0.1").returns(true)
 
         # host doesn't exist, so the request succeeds only if we connect to the resolved address
         io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/relative-redirect/1", allow_private: false)
@@ -926,7 +954,7 @@ describe Down do
       it "tries the next address when one cannot be reached" do
         # 192.0.2.1 is reserved for documentation, so nothing listens there
         Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("192.0.2.1", 0), Addrinfo.tcp("127.0.0.1", 0)])
-        Down::NetHttp.any_instance.stubs(:public_address?).returns(true)
+        Down::Utils.stubs(:public_address?).returns(true)
 
         io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", allow_private: false, open_timeout: 0.2)
         assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
@@ -945,18 +973,31 @@ describe Down do
 
         # nothing listens on the resolved address, so the request succeeds only if it's not connected to
         Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("192.0.2.1", 0)])
-        Down::NetHttp.any_instance.stubs(:public_address?).returns(true)
+        Down::Utils.stubs(:public_address?).returns(true)
 
         io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", proxy: $httpbin, allow_private: false)
         assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
       end
 
       it "raises timeout error when resolving the host takes too long" do
-        Timeout.expects(:timeout).with(0.5, Net::OpenTimeout).raises(Net::OpenTimeout)
+        Timeout.expects(:timeout).with(0.5, Down::TimeoutError, "timed out waiting for connection to open").raises(Down::TimeoutError)
 
         assert_raises(Down::TimeoutError) do
           Down::NetHttp.send(method, "http://example.com/", allow_private: false, open_timeout: 0.5)
         end
+      end
+
+      it "applies open timeout to all addresses together" do
+        # nothing listens on these documentation addresses
+        addresses = (1..5).map { |n| Addrinfo.tcp("192.0.2.#{n}", 0) }
+        Addrinfo.stubs(:getaddrinfo).returns(addresses)
+        Down::Utils.stubs(:public_address?).returns(true)
+
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        assert_raises(Down::ConnectionError) do
+          Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", allow_private: false, open_timeout: 0.3)
+        end
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 1
       end
 
       it "raises connection errors when host cannot be resolved" do
@@ -985,33 +1026,6 @@ describe Down do
       Down::NetHttp.new.send(:forward_cookies, headers, ["b=2; Path=/", "novalue", "=noname; Path=/", " =blank"])
 
       assert_equal({ "Cookie" => "flag; a=1; b=2" }, headers)
-    end
-  end
-
-  describe "#public_address?" do
-    it "recognizes public and non-public addresses" do
-      net_http = Down::NetHttp.new
-
-      %w[
-        8.8.8.8 93.184.216.34 172.32.0.1 100.128.0.1 2606:4700:4700::1111
-        2001:4860:4860::8888 2001:1::1 ::8.8.8.8 ::ffff:8.8.8.8 ::ffff:0:8.8.8.8
-        64:ff9b::808:808 2002:808:808::1
-      ].each do |address|
-        assert net_http.send(:public_address?, address), "expected #{address} to be public"
-      end
-
-      %w[
-        0.0.0.0 10.1.2.3 100.64.0.1 127.0.0.1 127.1.2.3 169.254.169.254
-        172.16.0.1 172.31.255.255 192.0.0.1 192.0.2.1 192.168.1.1 198.18.0.1
-        198.51.100.1 203.0.113.1 224.0.0.1 255.255.255.255
-        :: ::1 ::127.0.0.1 ::ffff:127.0.0.1 ::ffff:10.0.0.1 ::ffff:0:10.0.0.1
-        64:ff9b::a00:1 64:ff9b::7f00:1 64:ff9b:1::1 100::1 100:0:0:1::1 2001::1
-        2001:2::1 2001:10::1 2001:20::1 2001:db8::1 2002:7f00:1::1
-        2002:a00:1::1 2002:c0a8:101::1 3fff::1 5f00::1 fc00::1 fd12::1 fe80::1
-        fe80::1%lo0 fec0::1 ff02::1 foo
-      ].each do |address|
-        refute net_http.send(:public_address?, address), "expected #{address} not to be public"
-      end
     end
   end
 end

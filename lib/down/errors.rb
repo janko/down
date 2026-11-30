@@ -13,9 +13,6 @@ module Down
   # raised when the number of redirects was larger than the specified maximum
   class TooManyRedirects < Error; end
 
-  # raised when the requested resource has not been modified
-  class NotModified < Error; end
-
   # raised when response returned 4xx or 5xx response
   class ResponseError < Error
     # The backend-specific response object (e.g. Net::HTTPResponse, HTTP::Response, HTTPX::Response).
@@ -27,6 +24,9 @@ module Down
       @response = response
     end
   end
+
+  # raised when response returned 304 response to a conditional request
+  class NotModified < ResponseError; end
 
   # raised when response returned 4xx response
   class ClientError < ResponseError; end

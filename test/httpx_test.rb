@@ -292,6 +292,15 @@ describe Down::Httpx do
       assert_instance_of HTTPX::StreamResponse, error.response
     end
 
+    it "raises on not modified" do
+      error = assert_raises(Down::NotModified) { Down::Httpx.open("#{$httpbin}/status/304") }
+      assert_equal "304", error.message
+      assert_instance_of HTTPX::StreamResponse, error.response
+
+      assert_raises(Down::NotModified) { Down::Httpx.download("#{$httpbin}/status/304") }
+      assert_raises(Down::NotModified) { Down::Httpx.download("#{$httpbin}/redirect-to?url=/status/304") }
+    end
+
     it "re-raises invalid URL errors" do
       assert_raises(Down::InvalidUrl) { Down::Httpx.open("http://example.org\\foo") }
     end

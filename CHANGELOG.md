@@ -1,8 +1,8 @@
 ## HEAD
 
-* Add `:allow_private` option to `Down::NetHttp` and `Down::Httpx`, which when set to `false` refuses URLs and redirects that resolve to non-public IP addresses by raising `Down::ForbiddenAddress`, and makes `Down::NetHttp` connect to the checked IP addresses (@janko)
+* Add `:allow_private` option to all backends, which when set to `false` refuses URLs and redirects that resolve to non-public IP addresses by raising `Down::ForbiddenAddress`, and makes `Down::NetHttp` and `Down::Http` connect to the checked IP addresses (@janko)
 
-* Raise `ArgumentError` in `Down::Http` when `:allow_private` option is set to `false`, as it's not supported there (@janko)
+* Raise `ArgumentError` in `Down::Http` when `:allow_private` option is set to `false` and a proxy is used, as the proxy is the one connecting to the host (@janko)
 
 * Implement `Down::NetHttp#download` on top of `Net::HTTP` instead of open-uri, sharing the request and redirect handling with `Down::NetHttp#open` (@janko)
 
@@ -20,11 +20,13 @@
 
 * Add `:ssl_min_version`, `:ssl_max_version`, `:proxy_http_basic_authentication` and `proxy: false` options to `Down::NetHttp#open` (@janko)
 
+* Close the connection in `Down::NetHttp#open` on non-successful responses, so the response body of `Down::ResponseError#response` cannot be read anymore (@janko)
+
+* Raise `Down::NotModified` on 304 responses in all backends, and make it a subclass of `Down::ResponseError` that exposes the response. Previously `Down::NetHttp#download` and `Down::Http` raised `Down::ResponseError`, and `Down::Httpx` raised `Down::TooManyRedirects` (@janko)
+
 * Raise `ArgumentError` on unknown options in `Down::NetHttp#open`, like `Down::NetHttp#download` did, instead of ignoring them (@janko)
 
 * Raise `ArgumentError` in `Down::NetHttp#download` on open-uri options that aren't supported anymore, such as `:encoding` or request headers passed as top-level string keys (@janko)
-
-* Raise `Down::NotModified` in `Down::NetHttp#download` on `304 Not Modified` responses, like `Down::NetHttp#open` does (@janko)
 
 * Raise `Down::ConnectionError` in `Down::NetHttp` when the response body is shorter than the `Content-Length` header, instead of returning truncated content (@janko)
 

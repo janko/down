@@ -2,6 +2,17 @@
 
 module Down
   module Utils
+    # Special-purpose address ranges that aren't publicly routable, which are
+    # refused when the :allow_private option is disabled.
+    #
+    # https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml
+    # https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml
+    NON_PUBLIC_RANGES: Array[IPAddr]
+
+    # IPv6 ranges that embed an IPv4 address, which is the one that gets
+    # checked. Values are positions of the IPv4 address from the right.
+    EMBEDDED_IPV4_RANGES: Hash[IPAddr, Integer]
+
     # Retrieves potential filename from the "Content-Disposition" header.
     # : (_ToS content_disposition) -> String?
     def self?.filename_from_content_disposition: (_ToS content_disposition) -> String?
@@ -9,5 +20,15 @@ module Down
     # Retrieves potential filename from the URL path.
     # : (String path) -> String?
     def self?.filename_from_path: (String path) -> String?
+
+    # Resolves the host and returns its IP addresses that are publicly
+    # routable, raising an exception if there are none.
+    # : (String host, ?timeout: Numeric?) -> Array[String]
+    def self?.public_addresses: (String host, ?timeout: Numeric?) -> Array[String]
+
+    # Returns whether the IP address is publicly routable, as opposed to
+    # loopback, private, link-local and other special-purpose addresses.
+    # : (String address) -> bool
+    def self?.public_address?: (String address) -> bool
   end
 end

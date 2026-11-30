@@ -317,6 +317,14 @@ describe Down::Http do
       assert_instance_of HTTP::Response, error.response
     end
 
+    it "raises on not modified" do
+      error = assert_raises(Down::NotModified) { Down::Http.open("#{$httpbin}/status/304") }
+      assert_equal "304 Not Modified", error.message
+      assert_instance_of HTTP::Response, error.response
+
+      assert_raises(Down::NotModified) { Down::Http.download("#{$httpbin}/status/304") }
+    end
+
     it "re-raises invalid URL errors" do
       assert_raises(Down::InvalidUrl) { Down::Http.open("foo://example.org") }
       assert_raises(Down::InvalidUrl) { Down::Http.open("http://example.org\\foo") }
@@ -340,18 +348,114 @@ describe Down::Http do
       assert_raises(HTTP::RequestError) { Down::Http.open($httpbin, body: IO.pipe[0]) }
     end
   end
-  describe ":allow_private" do
-    it "cannot be disabled" do
-      assert_raises(ArgumentError) { Down::Http.download("#{$httpbin}/bytes/100", allow_private: false) }
-      assert_raises(ArgumentError) { Down::Http.open("#{$httpbin}/bytes/100", allow_private: false) }
-    end
 
-    it "can be enabled" do
-      tempfile = Down::Http.download("#{$httpbin}/bytes/100", allow_private: true)
-      assert_equal 100, tempfile.size
+  %i[download open].each do |method|
+    describe "##{method} without :allow_private" do
+      # Serves a fixed response on the IPv4 loopback address.
+      def with_server(response = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc")
+        server = TCPServer.new("127.0.0.1", 0)
+        thread = Thread.new do
+          loop do
+            socket = server.accept
+            nil until [nil, "\r\n"].include?(socket.gets)
+            socket.write(response)
+            socket.close
+          end
+        end
+        yield server.addr[1]
+      ensure
+        thread&.kill
+        server&.close
+      end
 
-      io = Down::Http.open("#{$httpbin}/bytes/100", allow_private: true)
-      assert_equal 100, io.size
+      before do
+        @port = URI($httpbin).port
+      end
+
+      it "refuses non-public addresses" do
+        [
+          "#{$httpbin}/get",
+          "http://127.0.0.1:#{@port}/get",
+          "http://2130706433:#{@port}/get", # decimal form of 127.0.0.1
+          "http://0.0.0.0:#{@port}/get",
+          "http://10.0.0.1/",
+          "http://192.168.0.1/",
+          "http://169.254.169.254/latest/meta-data/",
+        ].each do |url|
+          error = assert_raises(Down::ForbiddenAddress, url) { Down::Http.send(method, url, allow_private: false) }
+          assert_equal "#{URI(url).hostname} doesn't resolve to a public IP address", error.message
+        end
+      end
+
+      it "refuses redirects to non-public addresses" do
+        # allow only the initial request
+        Down::Utils.stubs(:public_address?).returns(true).then.returns(false)
+
+        assert_raises(Down::ForbiddenAddress) do
+          Down::Http.send(method, "http://127.0.0.1:#{@port}/redirect/1", allow_private: false)
+        end
+      end
+
+      it "connects to the address that was checked" do
+        Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("10.0.0.1", 0), Addrinfo.tcp("127.0.0.1", 0)])
+        Down::Utils.stubs(:public_address?).with("10.0.0.1").returns(false)
+        Down::Utils.stubs(:public_address?).with("127.0.0.1").returns(true)
+
+        # host doesn't exist, so the request succeeds only if we connect to the resolved address
+        io = Down::Http.send(method, "http://example.invalid:#{@port}/relative-redirect/1", allow_private: false)
+        assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
+      end
+
+      it "tries the next address when one cannot be reached" do
+        with_server do |port|
+          # nothing listens on the IPv6 loopback address
+          Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("::1", 0), Addrinfo.tcp("127.0.0.1", 0)])
+          Down::Utils.stubs(:public_address?).returns(true)
+
+          io = Down::Http.send(method, "http://example.invalid:#{port}/", allow_private: false)
+          assert_equal "abc", io.read
+
+          Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("::1", 0)])
+
+          assert_raises(Down::ConnectionError) do
+            Down::Http.send(method, "http://example.invalid:#{port}/", allow_private: false)
+          end
+        end
+      end
+
+      it "applies connect timeout to all addresses together" do
+        # nothing listens on these documentation addresses
+        Addrinfo.stubs(:getaddrinfo).returns((1..5).map { |n| Addrinfo.tcp("192.0.2.#{n}", 0) })
+        Down::Utils.stubs(:public_address?).returns(true)
+
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        assert_raises(Down::ConnectionError) do
+          Down::Http.send(method, "http://example.invalid/", allow_private: false) { |client| client.timeout(connect: 0.3) }
+        end
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 1
+      end
+
+      it "raises connection errors when host cannot be resolved" do
+        assert_raises(Down::ConnectionError) { Down::Http.send(method, "http://example.invalid/", allow_private: false) }
+      end
+
+      it "is not supported with a proxy" do
+        proxy = { proxy_address: URI($httpbin).host, proxy_port: @port }
+
+        assert_raises(ArgumentError) { Down::Http.send(method, "#{$httpbin}/get", allow_private: false, proxy: proxy) }
+        assert_raises(ArgumentError) { Down::Http.new(proxy: proxy).send(method, "#{$httpbin}/get", allow_private: false) }
+        assert_raises(ArgumentError) do
+          Down::Http.send(method, "#{$httpbin}/get", allow_private: false) { |client| client.via(proxy[:proxy_address], proxy[:proxy_port]) }
+        end
+      end
+
+      it "is allowed by default" do
+        io = Down::Http.send(method, "#{$httpbin}/get")
+        assert_equal "#{$httpbin}/get", JSON.parse(io.read)["url"]
+
+        io = Down::Http.send(method, "#{$httpbin}/get", allow_private: true)
+        assert_equal "#{$httpbin}/get", JSON.parse(io.read)["url"]
+      end
     end
   end
 end

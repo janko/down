@@ -113,8 +113,9 @@ module Down
         block.call(chunk)
       end
 
-      if (300..399).include?(response.status)
-        raise Down::TooManyRedirects, "too many redirects"
+      case response.status
+      when 304      then response_error!(response)
+      when 300..399 then raise Down::TooManyRedirects, "too many redirects"
       end
     rescue => exception
       request_error!(exception)
@@ -124,7 +125,7 @@ module Down
     def request(url, method: @method, **, &)
       response = send_request(method, url, **, &)
       response.raise_for_status
-      response_error!(response) unless (200..399).include?(response.status)
+      response_error!(response) if response.status == 304 || !(200..399).include?(response.status)
       response
     rescue HTTPX::HTTPError
       response_error!(response)
@@ -154,6 +155,7 @@ module Down
       message = response.status.to_s
 
       case response.status
+      when 304      then raise Down::NotModified.new(message, response)
       when 404      then raise Down::NotFound.new(message, response)
       when 400..499 then raise Down::ClientError.new(message, response)
       when 500..599 then raise Down::ServerError.new(message, response)

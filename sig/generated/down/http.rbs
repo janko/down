@@ -47,6 +47,17 @@ module Down
     # : () -> Array[singleton(Exception)]
     def invalid_url_errors: () -> Array[singleton(Exception)]
 
+    # Connects only to IP addresses that are publicly routable. It resolves
+    # the host itself and connects to an address it has checked, so that the
+    # host cannot resolve to a different one when connecting.
+    class PublicSocket < TCPSocket
+      # Tries addresses of the host until one can be reached. The connect
+      # timeout applies to resolving the host and trying all of its addresses
+      # together, as the host decides how many of them there are.
+      # : (String host, Integer port, ?connect_timeout: Numeric?) -> PublicSocket
+      def self.open: (String host, Integer port, ?connect_timeout: Numeric?) -> PublicSocket
+    end
+
     # Defines some additional attributes for the returned Tempfile.
     module DownloadedFile
       attr_accessor url: String

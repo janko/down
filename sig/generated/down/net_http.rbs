@@ -10,16 +10,8 @@ module Down
     # Content encodings that Net::HTTP transparently decodes.
     DECODED_ENCODINGS: Array[String]
 
-    # Special-purpose address ranges that aren't publicly routable, which are
-    # refused when the :allow_private option is disabled.
-    #
-    # https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml
-    # https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml
-    NON_PUBLIC_RANGES: Array[IPAddr]
-
-    # IPv6 ranges that embed an IPv4 address, which is the one that gets
-    # checked. Values are positions of the IPv4 address from the right.
-    EMBEDDED_IPV4_RANGES: Hash[IPAddr, Integer]
+    # Options that only #download accepts.
+    DOWNLOAD_OPTIONS: Array[Symbol]
 
     DEFAULT_OPTIONS: Hash[Symbol, untyped]
 
@@ -54,9 +46,16 @@ module Down
     # Opens the connection. When private addresses aren't allowed, we connect
     # to an address we've checked, so that the host cannot resolve to a
     # different one when connecting. If it cannot be reached, the next one is
-    # tried, like Net::HTTP does when it resolves the host itself.
+    # tried, like Net::HTTP does when it resolves the host itself. The open
+    # timeout applies to resolving the host and trying all of its addresses
+    # together, as the host decides how many of them there are. The remaining
+    # time is divided between addresses that are left, so that one unreachable
+    # address doesn't use all of it.
     # : (Net::HTTP http, allow_private: bool) -> void
     def start_connection: (Net::HTTP http, allow_private: bool) -> void
+
+    # : () -> Float
+    def monotonic_time: () -> Float
 
     # Returns whether the response is a redirect that can be followed.
     # : (Net::HTTPResponse response) -> bool
@@ -91,16 +90,6 @@ module Down
     # Build a Net::HTTP object for making a request.
     # : (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [String | URI::Generic, String?, String?]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [String?, String?]?) -> [Net::HTTP, Net::HTTP::Get]
     def create_net_http: (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [ String | URI::Generic, String?, String? ]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [ String?, String? ]?) -> [ Net::HTTP, Net::HTTP::Get ]
-
-    # Resolves the host and returns its IP addresses that are publicly
-    # routable, raising an exception if there are none.
-    # : (String host, ?timeout: Numeric?) -> Array[String]
-    def public_addresses: (String host, ?timeout: Numeric?) -> Array[String]
-
-    # Returns whether the IP address is publicly routable, as opposed to
-    # loopback, private, link-local and other special-purpose addresses.
-    # : (String address) -> bool
-    def public_address?: (String address) -> bool
 
     # Yields chunks of the response body to the block.
     # : (Net::HTTPResponse response) { (String) -> void } -> void
