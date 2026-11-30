@@ -856,6 +856,10 @@ describe Down do
       end
 
       it "verifies the certificate with :ssl_ca_cert directory" do
+        # jruby-openssl doesn't find certificates in a directory added with
+        # OpenSSL::X509::Store#add_path when verifying the TLS connection
+        skip "certificate directories aren't supported on JRuby" if RUBY_ENGINE == "jruby"
+
         with_tls_server do |url, cert_path|
           assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: File.dirname(cert_path)).read
           assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: [File.dirname(cert_path)]).read

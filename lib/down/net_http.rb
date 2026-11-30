@@ -208,6 +208,8 @@ module Down
 
       begin
         http.request(request) do |response|
+          response.uri = uri # not set for requests created from a path
+
           unless redirect?(response)
             yield response
             # In certain cases the caller wants to download only one portion
@@ -374,7 +376,11 @@ module Down
       http.open_timeout = open_timeout
       http.ignore_eof   = false # fail when the body is shorter than Content-Length
 
-      get = Net::HTTP::Get.new(uri, headers.to_h)
+      # A path is passed instead of the URI, because for an IPv6 host
+      # Net::HTTP before 0.7 fails to update the request URI from the Host
+      # header. Net::HTTP then sets the Host header itself.
+      http_uri = uri #: URI::HTTP
+      get = Net::HTTP::Get.new(http_uri.request_uri, headers.to_h)
 
       user, password = http_basic_authentication || [uri.user, uri.password]
       get.basic_auth(user.to_s, password.to_s) if user || password
