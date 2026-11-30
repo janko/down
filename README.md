@@ -1,8 +1,7 @@
 # Down
 
 Down is a utility tool for streaming, flexible and safe downloading of remote
-files. It can use [open-uri] + `Net::HTTP`, [http.rb] or [HTTPX] as the backend
-HTTP library.
+files. It can use `Net::HTTP`, [http.rb] or [HTTPX] as the backend HTTP library.
 
 ## Installation
 
@@ -48,6 +47,41 @@ What is the advantage over simply checking size after downloading? Well, Down
 terminates the download very early, as soon as it gets the `Content-Length`
 header. And if the `Content-Length` header is missing, Down will terminate the
 download as soon as the downloaded content surpasses the maximum size.
+
+### Internal addresses
+
+When you're accepting URLs from an outside source, the URL can also point to an
+address that only your server can reach, such as `localhost`, a host on your
+private network or a cloud metadata endpoint. This is known as server-side
+request forgery (SSRF). With `allow_private: false` Down will refuse to connect
+to IP addresses that aren't publicly routable:
+
+```rb
+Down.download("http://localhost:9200/_cat/indices", allow_private: false)
+# Down::ForbiddenAddress: localhost doesn't resolve to a public IP address
+
+Down.download("http://169.254.169.254/latest/meta-data/", allow_private: false)
+# Down::ForbiddenAddress: 169.254.169.254 doesn't resolve to a public IP address
+```
+
+The check is made for the initial URL and for each redirect, and Down then
+connects to the IP address it checked, so the host cannot resolve to a different
+address when connecting (DNS rebinding). Loopback, private, link-local,
+carrier-grade NAT, multicast and other special-purpose IPv4 and IPv6 ranges
+are refused.
+
+```rb
+Down.open("http://example.com/image.jpg", allow_private: false)
+
+# refuse them for all downloads
+Down.backend Down::NetHttp.new(allow_private: false)
+```
+
+The option is supported by `Down::NetHttp` and `Down::Httpx` (which uses HTTPX's
+[`:ssrf_filter` plugin][httpx ssrf_filter]). `Down::Http` raises an
+`ArgumentError` when it's set to `false`. When `Down::NetHttp` makes the request
+through a proxy, it's the proxy that resolves the host, so Down can only check
+the address the host resolves to locally.
 
 ### Destination
 
@@ -257,6 +291,7 @@ the `Down::Error` subclasses. This is Down's exception hierarchy:
     * `Down::ClientError`
       * `Down::NotFound`
     * `Down::ServerError`
+  * `Down::ForbiddenAddress`
   * `Down::ConnectionError`
     * `Down::TimeoutError`
   * `Down::SSLError`
@@ -275,6 +310,10 @@ end
 `Down::NotModified` is raised by `Down::NetHttp.open` when the server returns a
 `304 Not Modified` response, which happens when you send conditional request
 headers such as `If-None-Match` or `If-Modified-Since`.
+`Down::NetHttp.download` raises a `Down::ResponseError` in that case.
+
+`Down::ForbiddenAddress` is raised when the [`:allow_private`](#internal-addresses)
+option is disabled and the URL or a redirect points to a non-public IP address.
 
 ## Backends
 
@@ -313,8 +352,8 @@ Down.backend Down::Http.new(headers: { "User-Agent" => "MyApp/1.0" })
 
 ### Down::NetHttp
 
-The `Down::NetHttp` backend implements downloads using [open-uri] and
-[Net::HTTP] standard libraries.
+The `Down::NetHttp` backend implements downloads using the [Net::HTTP] standard
+library.
 
 ```rb
 gem "down", "~> 6.0"
@@ -329,22 +368,14 @@ io = Down::NetHttp.open("http://nature.com/forest.jpg")
 io #=> #<Down::ChunkedIO ...>
 ```
 
-`Down::NetHttp.download` is implemented as a wrapper around open-uri, and fixes
-some of open-uri's undesired behaviours:
-
-* uses `URI::HTTP#open` or `URI::HTTPS#open` directly for [security](https://sakurity.com/blog/2015/02/28/openuri.html)
-* always returns a `Tempfile` object, whereas open-uri returns `StringIO`
-  when file is smaller than 10KB
-* gives the extension to the `Tempfile` object from the URL
-* allows you to limit maximum number of redirects
-
-On the other hand `Down::NetHttp.open` is implemented using Net::HTTP directly,
-as open-uri doesn't support downloading on-demand.
+`Down::NetHttp.download` and `Down::NetHttp.open` make the request in the same
+way, so they accept the same request options. The `Tempfile` returned by
+`Down::NetHttp.download` is given the extension from the URL, and in addition
+to the common [metadata](#metadata) it responds to `#url` (the URL after
+redirects) and `#headers` (response headers).
 
 #### Redirects
 
-`Down::NetHttp#download` turns off open-uri's following redirects, as open-uri
-doesn't have a way to limit the maximum number of hops, and implements its own.
 By default maximum of 2 redirects will be followed, but you can change it via
 the `:max_redirects` option:
 
@@ -361,8 +392,10 @@ Down::NetHttp.open("http://example.com/image.jpg", max_redirects: 0)     # 0 red
 To avoid leaking credentials, `Down::NetHttp` doesn't send them to redirect
 targets by default:
 
-* the `Authorization` header and basic authentication credentials (from the URL
-  or `:http_basic_authentication`) are removed on any redirect
+* the `Authorization` header is removed on any redirect
+* basic authentication credentials (from the URL or
+  `:http_basic_authentication`) are removed on redirects to an absolute URL,
+  and kept only when the server redirects to a relative location
 * the `Cookie` header is removed on redirects to a different origin (scheme,
   host and port)
 
@@ -386,6 +419,9 @@ Down::NetHttp.download("http://example.com/image.jpg", proxy: "http://proxy.org"
 Down::NetHttp.open("http://example.com/image.jpg", proxy: "http://user:password@proxy.org")
 ```
 
+Without the option, the proxy from the `http_proxy` environment variable is
+used if it's set, which you can prevent with `proxy: false`.
+
 #### Timeouts
 
 Timeouts can be configured via the `:open_timeout` and `:read_timeout` options:
@@ -406,8 +442,8 @@ Down::NetHttp.open("http://example.com/image.jpg", headers: { "Header" => "Value
 
 #### SSL options
 
-The `:ssl_ca_cert` and `:ssl_verify_mode` options are supported, and they have
-the same semantics as in `open-uri`:
+The `:ssl_ca_cert`, `:ssl_verify_mode`, `:ssl_min_version` and
+`:ssl_max_version` options are supported:
 
 ```rb
 Down::NetHttp.open("http://example.com/image.jpg",
@@ -429,13 +465,11 @@ Down::NetHttp.download("http://example.com/image.jpg", uri_normalizer: -> (url) 
 
 #### Additional options
 
-Any additional options passed to `Down.download` will be forwarded to
-[open-uri], so you can for example add basic authentication or a timeout:
+Basic authentication credentials can also be passed via the
+`:http_basic_authentication` option:
 
 ```rb
-Down::NetHttp.download "http://example.com/image.jpg",
-  http_basic_authentication: ['john', 'secret'],
-  read_timeout: 5
+Down::NetHttp.download("http://example.com/image.jpg", http_basic_authentication: ["john", "secret"])
 ```
 
 You can also initialize the backend with default options:
@@ -465,10 +499,10 @@ io = Down::Http.open("http://nature.com/forest.jpg")
 io #=> #<Down::ChunkedIO ...>
 ```
 
-Some features that give the http.rb backend an advantage over `open-uri` and
-`Net::HTTP` include:
+Some features that give the http.rb backend an advantage over `Net::HTTP`
+include:
 
-* Low memory usage (**10x less** than `open-uri`/`Net::HTTP`)
+* Low memory usage (**10x less** than `Net::HTTP`)
 * Proper SSL support
 * Support for persistent connections
 * Global timeouts (limiting how long the whole request can take)
@@ -553,7 +587,7 @@ The tests run against a local httpbin app, so no network access is needed.
 
 [MIT](LICENSE.txt)
 
-[open-uri]: https://docs.ruby-lang.org/en/master/OpenURI.html
+[httpx ssrf_filter]: https://honeyryderchuck.gitlab.io/httpx/wiki/SSRF-Filter
 [Net::HTTP]: https://docs.ruby-lang.org/en/master/Net/HTTP.html
 [http.rb]: https://github.com/httprb/http
 [HTTPX]: https://github.com/HoneyryderChuck/httpx

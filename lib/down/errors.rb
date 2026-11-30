@@ -37,6 +37,10 @@ module Down
   # raised when response returned 5xx response
   class ServerError < ResponseError; end
 
+  # raised when the :allow_private option is disabled and the URL or a redirect
+  # points to a non-public IP address
+  class ForbiddenAddress < Error; end
+
   # raised when there was an error connecting to the server
   class ConnectionError < Error; end
 

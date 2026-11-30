@@ -132,10 +132,11 @@ module Down
       request_error!(error)
     end
 
-    #: (Symbol | String method, url url, **untyped) ?{ (untyped) -> untyped } -> untyped
-    def send_request(method, url, **options, &block)
+    #: (Symbol | String method, url url, ?allow_private: bool, **untyped) ?{ (untyped) -> untyped } -> untyped
+    def send_request(method, url, allow_private: true, **options, &block)
       uri = URI(url)
       client = @client
+      client = client.plugin(:ssrf_filter) unless allow_private # refuses non-public IP addresses
       if uri.user || uri.password
         client = client.basic_auth(uri.user, uri.password)
         uri.user = uri.password = nil
@@ -163,9 +164,14 @@ module Down
     # Re-raise HTTP.rb exceptions as Down::Error exceptions.
     #: (Exception exception) -> bot
     def request_error!(exception)
+      # defined once the :ssrf_filter plugin is loaded
+      ssrf_error = defined?(HTTPX::ServerSideRequestForgeryError) ? HTTPX::ServerSideRequestForgeryError : nil
+
       case exception
       when URI::Error, HTTPX::UnsupportedSchemeError
         raise Down::InvalidUrl, exception.message
+      when ssrf_error
+        raise Down::ForbiddenAddress, exception.message
       when HTTPX::ConnectionError
         raise Down::ConnectionError, exception.message
       when HTTPX::TimeoutError

@@ -101,8 +101,11 @@ module Down
       response
     end
 
-    #: (HTTP::verb | String method, url url, **untyped) ?{ ((HTTP::Session | HTTP::Client)) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
-    def send_request(method, url, **, &block)
+    #: (HTTP::verb | String method, url url, ?allow_private: bool, **untyped) ?{ ((HTTP::Session | HTTP::Client)) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
+    def send_request(method, url, allow_private: true, **, &block)
+      # fail loudly instead of making an unprotected request
+      raise ArgumentError, "Down::Http doesn't support disabling the :allow_private option, use Down::NetHttp or Down::Httpx instead" unless allow_private
+
       uri = HTTP::URI.parse(url)
 
       client = @client

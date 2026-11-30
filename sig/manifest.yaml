@@ -1,7 +1,9 @@
 dependencies:
   - name: cgi-escape
   - name: fileutils
+  - name: ipaddr
   - name: net-http
-  - name: open-uri
+  - name: socket
   - name: tempfile
+  - name: timeout
   - name: uri

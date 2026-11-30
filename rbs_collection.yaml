@@ -8,12 +8,12 @@ sources:
 path: .gem_rbs_collection
 
 gems:
-  - name: open-uri
   - name: net-http
   - name: tempfile
   - name: fileutils
   - name: cgi-escape
   - name: uri
+  - name: ipaddr
   # Dev-only gems that don't need signatures
   - name: steep
     ignore: true

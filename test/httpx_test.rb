@@ -314,4 +314,22 @@ describe Down::Httpx do
       assert_raises(HTTPX::Error) { Down::Httpx.open("http://32r3ida") }
     end
   end
+  describe ":allow_private" do
+    it "refuses non-public addresses" do
+      port = URI($httpbin).port
+
+      ["#{$httpbin}/get", "http://127.0.0.1:#{port}/get", "http://[::1]:#{port}/get"].each do |url|
+        assert_raises(Down::ForbiddenAddress) { Down::Httpx.download(url, allow_private: false) }
+        assert_raises(Down::ForbiddenAddress) { Down::Httpx.open(url, allow_private: false) }
+      end
+    end
+
+    it "can be enabled" do
+      tempfile = Down::Httpx.download("#{$httpbin}/bytes/100", allow_private: true)
+      assert_equal 100, tempfile.size
+
+      io = Down::Httpx.open("#{$httpbin}/bytes/100", allow_private: true)
+      assert_equal 100, io.size
+    end
+  end
 end

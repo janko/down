@@ -340,4 +340,18 @@ describe Down::Http do
       assert_raises(HTTP::RequestError) { Down::Http.open($httpbin, body: IO.pipe[0]) }
     end
   end
+  describe ":allow_private" do
+    it "cannot be disabled" do
+      assert_raises(ArgumentError) { Down::Http.download("#{$httpbin}/bytes/100", allow_private: false) }
+      assert_raises(ArgumentError) { Down::Http.open("#{$httpbin}/bytes/100", allow_private: false) }
+    end
+
+    it "can be enabled" do
+      tempfile = Down::Http.download("#{$httpbin}/bytes/100", allow_private: true)
+      assert_equal 100, tempfile.size
+
+      io = Down::Http.open("#{$httpbin}/bytes/100", allow_private: true)
+      assert_equal 100, io.size
+    end
+  end
 end

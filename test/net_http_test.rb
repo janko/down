@@ -43,7 +43,6 @@ describe Down do
       tempfile = Down::NetHttp.download("#{$httpbin}/bytes/#{20*1024}")
       assert_instance_of Tempfile, tempfile
 
-      # open-uri returns a StringIO on files with 10KB or less
       tempfile = Down::NetHttp.download("#{$httpbin}/bytes/#{1024}")
       assert_instance_of Tempfile, tempfile
     end
@@ -52,7 +51,6 @@ describe Down do
       tempfile = Down::NetHttp.download("#{$httpbin}/bytes/#{20*1024}")
       assert File.exist?(tempfile.path)
 
-      # open-uri returns a StringIO on files with 10KB or less
       tempfile = Down::NetHttp.download("#{$httpbin}/bytes/#{1024}")
       assert File.exist?(tempfile.path)
     end
@@ -61,7 +59,6 @@ describe Down do
       tempfile = Down::NetHttp.download("#{$httpbin}/bytes/#{20*1024}")
       assert tempfile.binmode?
 
-      # open-uri returns a StringIO on files with 10KB or less
       tempfile = Down::NetHttp.download("#{$httpbin}/bytes/#{1024}")
       assert tempfile.binmode?
     end
@@ -185,8 +182,22 @@ describe Down do
       assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
     end
 
-    it "removes Basic Auth credentials header on redirects" do
-      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/redirect/1", )
+    it "removes Basic Auth credentials header on absolute redirects" do
+      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/absolute-redirect/1", )
+      assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/absolute-redirect/1", http_basic_authentication: ["user", "password"])
+      assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
+    end
+
+    it "preserves Basic Auth credentials header on relative redirects" do
+      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/relative-redirect/1", )
+      assert_equal "Basic dXNlcjpwYXNzd29yZA==", JSON.parse(tempfile.read)["headers"]["Authorization"]
+    end
+
+    it "removes Basic Auth credentials header on relative redirects to another host" do
+      location = cross_origin_url.sub("http:", "") # network-path reference
+      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/redirect-to?url=#{CGI.escape(location)}")
       assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
     end
 
@@ -212,9 +223,68 @@ describe Down do
       assert_equal "Value", JSON.parse(tempfile.read)["headers"]["Key"]
     end
 
-    it "forwards other options to open-uri" do
+    it "accepts :http_basic_authentication option" do
       tempfile = Down::NetHttp.download("#{$httpbin}/basic-auth/user/password", http_basic_authentication: ["user", "password"])
       assert_equal true, JSON.parse(tempfile.read)["authenticated"]
+    end
+
+    it "accepts other proxy options" do
+      tempfile = Down::NetHttp.download("#{$httpbin}/bytes/100", proxy: false)
+      assert_equal 100, tempfile.size
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/bytes/100", proxy_http_basic_authentication: [$httpbin, "user", "password"])
+      assert_equal 100, tempfile.size
+    end
+
+    it "adds #url and #headers" do
+      tempfile = Down::NetHttp.download("#{$httpbin}/redirect-to?url=#{CGI.escape("#{$httpbin}/response-headers?Key=Value")}")
+      assert_equal "#{$httpbin}/response-headers?Key=Value", tempfile.url
+      assert_equal "Value", tempfile.headers["Key"]
+      assert_equal "application/json", tempfile.headers["Content-Type"]
+
+      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/get")
+      assert_equal "#{$httpbin}/get", tempfile.url
+    end
+
+    it "adds #charset extracted from Content-Type" do
+      tempfile = Down::NetHttp.download("#{$httpbin}/encoding/utf8")
+      assert_equal "utf-8", tempfile.charset
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/response-headers?Content-Type=#{CGI.escape('Text/Plain; Charset="UTF-8"')}")
+      assert_equal "utf-8", tempfile.charset
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/image/png")
+      assert_nil tempfile.charset
+    end
+
+    it "defaults #charset to UTF-8 for text types" do
+      tempfile = Down::NetHttp.download("#{$httpbin}/response-headers?Content-Type=Text/Plain")
+      assert_equal "utf-8", tempfile.charset
+      assert_equal Encoding::UTF_8, tempfile.read.encoding
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/response-headers?Content-Type=application/json")
+      assert_nil tempfile.charset
+      assert_equal Encoding::BINARY, tempfile.read.encoding
+    end
+
+    it "reads content in encoding specified by charset" do
+      tempfile = Down::NetHttp.download("#{$httpbin}/encoding/utf8")
+      assert_equal Encoding::UTF_8, tempfile.read.encoding
+      assert tempfile.binmode?
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/image/png")
+      assert_equal Encoding::BINARY, tempfile.read.encoding
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/response-headers?Content-Type=#{CGI.escape("text/plain; charset=unknown")}")
+      assert_equal Encoding::BINARY, tempfile.read.encoding
+    end
+
+    it "deletes the Tempfile when download fails" do
+      tempfile = Tempfile.new("down")
+      Tempfile.expects(:new).returns(tempfile)
+
+      assert_raises(Down::TooLarge) { Down::NetHttp.download("#{$httpbin}/stream-bytes/100", max_size: 50) }
+      assert_nil tempfile.path
     end
 
     it "applies default options" do
@@ -262,16 +332,16 @@ describe Down do
       assert_equal "image/png", tempfile.content_type
 
       tempfile = Down::NetHttp.download("#{$httpbin}/encoding/utf8")
-      assert_equal "text/html; charset=utf-8", tempfile.meta["content-type"]
+      assert_equal "text/html; charset=utf-8", tempfile.headers["Content-Type"]
       assert_equal "text/html", tempfile.content_type
 
-      tempfile.meta.delete("content-type")
+      tempfile = Down::NetHttp.download("#{$httpbin}/response-headers?Content-Type=Text/Plain")
+      assert_equal "text/plain", tempfile.content_type
+
+      tempfile.headers.delete("Content-Type")
       assert_nil tempfile.content_type
 
-      tempfile.meta["content-type"] = nil
-      assert_nil tempfile.content_type
-
-      tempfile.meta["content-type"] = ""
+      tempfile.headers["Content-Type"] = ""
       assert_nil tempfile.content_type
     end
 
@@ -304,15 +374,27 @@ describe Down do
       assert_kind_of Net::HTTPResponse, error.response
     end
 
+    it "raises response error on not modified" do
+      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/status/304") }
+      assert_equal "304 Not Modified", error.message
+      assert_kind_of Net::HTTPNotModified, error.response
+    end
+
+    it "raises response error on redirects without location" do
+      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/status/302") }
+      assert_equal "302 Found", error.message
+      assert_kind_of Net::HTTPRedirection, error.response
+    end
+
     it "accepts non-escaped URLs" do
       tempfile = Down::NetHttp.download("#{$httpbin}/etag/foo bar")
-      assert_equal "foo bar", tempfile.meta["etag"]
+      assert_equal "foo bar", tempfile.headers["Etag"]
     end
 
     it "only normalizes URLs when URI says the URL is invalid" do
       url = "#{$httpbin}/etag/2ELk8hUpTC2wqJ%2BZ%25GfTFA.jpg"
       tempfile = Down::NetHttp.download(url)
-      assert_equal url, tempfile.base_uri.to_s
+      assert_equal url, tempfile.url
     end
 
     it "accepts :uri_normalizer" do
@@ -404,9 +486,20 @@ describe Down do
       assert_equal "user=value", JSON.parse(io.read)["headers"]["Cookie"]
     end
 
-    it "doesn't forward cookies set by redirect responses" do
-      io = Down::NetHttp.open("#{$httpbin}/cookies/set?session=injected")
+    it "forwards cookies on same-origin redirects without attributes" do
+      io = Down::NetHttp.open("#{$httpbin}/cookies/set?foo=bar&baz=quux", headers: { "Cookie" => "user=value; foo=old" })
+      assert_equal "user=value; foo=bar; baz=quux", JSON.parse(io.read)["headers"]["Cookie"]
+    end
+
+    it "doesn't forward cookies on cross-origin redirects" do
+      io = Down::NetHttp.open("#{$httpbin}/cookies/set?session=injected&admin=true&url=#{CGI.escape(cross_origin_url)}")
       assert_nil JSON.parse(io.read)["headers"]["Cookie"]
+    end
+
+    it "doesn't forward cookies collected on same-origin redirects to other origins" do
+      target = "#{$httpbin}/redirect-to?url=#{CGI.escape(cross_origin_url)}"
+      io = Down::NetHttp.open("#{$httpbin}/cookies/set?session=injected&url=#{CGI.escape(target)}", headers: { "Cookie" => "user=value" }, auth_on_redirect: true)
+      assert_equal "user=value", JSON.parse(io.read)["headers"]["Cookie"]
     end
 
     it "removes Cookie header on cross-origin redirects" do
@@ -637,6 +730,97 @@ describe Down do
       end
 
       assert_raises(ArgumentError) { Down::NetHttp.open($httpbin) }
+    end
+  end
+
+  %i[download open].each do |method|
+    describe "##{method} without :allow_private" do
+      before do
+        @port = URI($httpbin).port
+      end
+
+      it "refuses non-public addresses" do
+        [
+          "#{$httpbin}/get",
+          "http://127.0.0.1:#{@port}/get",
+          "http://2130706433:#{@port}/get", # decimal form of 127.0.0.1
+          "http://0.0.0.0:#{@port}/get",
+          "http://[::1]:#{@port}/get",
+          "http://[::ffff:127.0.0.1]:#{@port}/get",
+          "http://10.0.0.1/",
+          "http://172.16.0.1/",
+          "http://192.168.0.1/",
+          "http://169.254.169.254/latest/meta-data/",
+          "http://[fd00::1]/",
+          "http://[fe80::1]/",
+        ].each do |url|
+          error = assert_raises(Down::ForbiddenAddress, url) { Down::NetHttp.send(method, url, allow_private: false) }
+          assert_equal "#{URI(url).hostname} doesn't resolve to a public IP address", error.message
+        end
+      end
+
+      it "refuses redirects to non-public addresses" do
+        # allow only the initial request
+        Down::NetHttp.any_instance.stubs(:public_address?).returns(true).then.returns(false)
+
+        assert_raises(Down::ForbiddenAddress) do
+          Down::NetHttp.send(method, "http://127.0.0.1:#{@port}/redirect/1", allow_private: false)
+        end
+      end
+
+      it "connects to the address that was checked" do
+        Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("10.0.0.1", 0), Addrinfo.tcp("127.0.0.1", 0)])
+        Down::NetHttp.any_instance.stubs(:public_address?).with("10.0.0.1").returns(false)
+        Down::NetHttp.any_instance.stubs(:public_address?).with("127.0.0.1").returns(true)
+
+        # host doesn't exist, so the request succeeds only if we connect to the resolved address
+        io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/relative-redirect/1", allow_private: false)
+        assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
+      end
+
+      it "raises connection errors when host cannot be resolved" do
+        assert_raises(Down::ConnectionError) { Down::NetHttp.send(method, "http://example.invalid/", allow_private: false) }
+      end
+
+      it "is allowed by default" do
+        io = Down::NetHttp.send(method, "#{$httpbin}/get")
+        assert_equal "#{$httpbin}/get", JSON.parse(io.read)["url"]
+
+        io = Down::NetHttp.send(method, "#{$httpbin}/get", allow_private: true)
+        assert_equal "#{$httpbin}/get", JSON.parse(io.read)["url"]
+      end
+
+      it "can be disabled by default" do
+        net_http = Down::NetHttp.new(allow_private: false)
+        assert_raises(Down::ForbiddenAddress) { net_http.send(method, "#{$httpbin}/get") }
+      end
+    end
+  end
+
+  describe "#public_address?" do
+    it "recognizes public and non-public addresses" do
+      net_http = Down::NetHttp.new
+
+      %w[
+        8.8.8.8 93.184.216.34 172.32.0.1 100.128.0.1 2606:4700:4700::1111
+        2001:4860:4860::8888 2001:1::1 ::8.8.8.8 ::ffff:8.8.8.8 ::ffff:0:8.8.8.8
+        64:ff9b::808:808 2002:808:808::1
+      ].each do |address|
+        assert net_http.send(:public_address?, address), "expected #{address} to be public"
+      end
+
+      %w[
+        0.0.0.0 10.1.2.3 100.64.0.1 127.0.0.1 127.1.2.3 169.254.169.254
+        172.16.0.1 172.31.255.255 192.0.0.1 192.0.2.1 192.168.1.1 198.18.0.1
+        198.51.100.1 203.0.113.1 224.0.0.1 255.255.255.255
+        :: ::1 ::127.0.0.1 ::ffff:127.0.0.1 ::ffff:10.0.0.1 ::ffff:0:10.0.0.1
+        64:ff9b::a00:1 64:ff9b::7f00:1 64:ff9b:1::1 100::1 100:0:0:1::1 2001::1
+        2001:2::1 2001:10::1 2001:20::1 2001:db8::1 2002:7f00:1::1
+        2002:a00:1::1 2002:c0a8:101::1 3fff::1 5f00::1 fc00::1 fd12::1 fe80::1
+        fe80::1%lo0 fec0::1 ff02::1 foo
+      ].each do |address|
+        refute net_http.send(:public_address?, address), "expected #{address} not to be public"
+      end
     end
   end
 end

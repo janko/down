@@ -37,8 +37,8 @@ module Down
     # : (url url, ?method: Symbol | String, **untyped) ?{ (untyped) -> untyped } -> untyped
     def request: (url url, ?method: Symbol | String, **untyped) ?{ (untyped) -> untyped } -> untyped
 
-    # : (Symbol | String method, url url, **untyped) ?{ (untyped) -> untyped } -> untyped
-    def send_request: (Symbol | String method, url url, **untyped) ?{ (untyped) -> untyped } -> untyped
+    # : (Symbol | String method, url url, ?allow_private: bool, **untyped) ?{ (untyped) -> untyped } -> untyped
+    def send_request: (Symbol | String method, url url, ?allow_private: bool, **untyped) ?{ (untyped) -> untyped } -> untyped
 
     # Raises non-sucessful response as a Down::ResponseError.
     # : (untyped response) -> bot

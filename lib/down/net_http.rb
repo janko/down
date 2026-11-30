@@ -1,16 +1,17 @@
 # frozen-string-literal: true
 
-require "open-uri"
 require "net/https"
 require "addressable/uri"
 
 require "down/backend"
 
 require "tempfile"
-require "fileutils"
+require "socket"
+require "ipaddr"
+require "timeout"
 
 module Down
-  # Provides streaming downloads implemented with Net::HTTP and open-uri.
+  # Provides streaming downloads implemented with Net::HTTP.
   class NetHttp < Backend
     # @rbs @options: Hash[Symbol, untyped]
 
@@ -22,6 +23,57 @@ module Down
     # Content encodings that Net::HTTP transparently decodes.
     DECODED_ENCODINGS = %w[gzip x-gzip deflate].freeze #: Array[String]
     private_constant :DECODED_ENCODINGS
+
+    # Special-purpose address ranges that aren't publicly routable, which are
+    # refused when the :allow_private option is disabled.
+    #
+    # https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml
+    # https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml
+    NON_PUBLIC_RANGES = [
+      "0.0.0.0/8",       # current network
+      "10.0.0.0/8",      # private network
+      "100.64.0.0/10",   # shared address space (carrier-grade NAT)
+      "127.0.0.0/8",     # loopback
+      "169.254.0.0/16",  # link-local
+      "172.16.0.0/12",   # private network
+      "192.0.0.0/24",    # IETF protocol assignments
+      "192.0.2.0/24",    # documentation (TEST-NET-1)
+      "192.88.99.0/24",  # 6to4 relay anycast
+      "192.168.0.0/16",  # private network
+      "198.18.0.0/15",   # benchmarking
+      "198.51.100.0/24", # documentation (TEST-NET-2)
+      "203.0.113.0/24",  # documentation (TEST-NET-3)
+      "224.0.0.0/4",     # multicast
+      "240.0.0.0/4",     # reserved, includes broadcast
+      "::/128",          # unspecified address
+      "::1/128",         # loopback
+      "64:ff9b:1::/48",  # local-use IPv4/IPv6 translation
+      "100::/64",        # discard-only
+      "100:0:0:1::/64",  # dummy prefix
+      "2001::/32",       # Teredo
+      "2001:2::/48",     # benchmarking
+      "2001:10::/28",    # ORCHID
+      "2001:20::/28",    # ORCHIDv2
+      "2001:db8::/32",   # documentation
+      "3fff::/20",       # documentation
+      "5f00::/16",       # segment routing
+      "fc00::/7",        # unique local
+      "fe80::/10",       # link-local
+      "fec0::/10",       # site-local
+      "ff00::/8",        # multicast
+    ].map { |range| IPAddr.new(range) }.freeze #: Array[IPAddr]
+    private_constant :NON_PUBLIC_RANGES
+
+    # IPv6 ranges that embed an IPv4 address, which is the one that gets
+    # checked. Values are positions of the IPv4 address from the right.
+    EMBEDDED_IPV4_RANGES = {
+      "::/96"           => 0,  # IPv4-compatible
+      "::ffff:0:0/96"   => 0,  # IPv4-mapped
+      "::ffff:0:0:0/96" => 0,  # IPv4-translated
+      "64:ff9b::/96"    => 0,  # NAT64
+      "2002::/16"       => 80, # 6to4
+    }.transform_keys { |range| IPAddr.new(range) }.freeze #: Hash[IPAddr, Integer]
+    private_constant :EMBEDDED_IPV4_RANGES
 
     DEFAULT_OPTIONS = {
       headers:        { "User-Agent" => "Down/#{Down::VERSION}" }.freeze,
@@ -37,85 +89,70 @@ module Down
       @options = merge_options(DEFAULT_OPTIONS, ...)
     end
 
-    # Downloads a remote file to disk using open-uri. Accepts any open-uri
-    # options, and a few more.
-    #: (url url, destination: String, ?max_size: Integer?, ?progress_proc: (^(Integer) -> void)?, ?content_length_proc: (^(Integer?) -> void)?, ?extension: String?, ?tempfile_name: String?, ?headers: Hash[String, String], ?max_redirects: Integer, ?auth_on_redirect: bool, ?proxy: (String | URI::Generic)?, **untyped) -> nil
-    #: (url url, ?destination: nil, ?max_size: Integer?, ?progress_proc: (^(Integer) -> void)?, ?content_length_proc: (^(Integer?) -> void)?, ?extension: String?, ?tempfile_name: String?, ?headers: Hash[String, String], ?max_redirects: Integer, ?auth_on_redirect: bool, ?proxy: (String | URI::Generic)?, **untyped) -> downloaded_file
+    # Downloads a remote file to disk using Net::HTTP. Accepts the same
+    # request options as #open, and a few more.
+    #: (url url, destination: String, ?max_size: Integer?, ?progress_proc: (^(Integer) -> void)?, ?content_length_proc: (^(Integer?) -> void)?, ?extension: String?, ?tempfile_name: String?, ?headers: Hash[String, String], ?max_redirects: Integer, ?auth_on_redirect: bool, ?allow_private: bool, ?proxy: (String | URI::Generic | bool)?, **untyped) -> nil
+    #: (url url, ?destination: nil, ?max_size: Integer?, ?progress_proc: (^(Integer) -> void)?, ?content_length_proc: (^(Integer?) -> void)?, ?extension: String?, ?tempfile_name: String?, ?headers: Hash[String, String], ?max_redirects: Integer, ?auth_on_redirect: bool, ?allow_private: bool, ?proxy: (String | URI::Generic | bool)?, **untyped) -> downloaded_file
     def download(url, ...)
       options = merge_options(@options, ...)
 
-      max_size            = options.delete(:max_size)
+      max_size            = options.delete(:max_size) #: Integer?
       progress_proc       = options.delete(:progress_proc)
       content_length_proc = options.delete(:content_length_proc)
-      proxy               = options.delete(:proxy)
       destination         = options.delete(:destination)
-      headers             = options.delete(:headers)
       uri_normalizer      = options.delete(:uri_normalizer)
       extension           = options.delete(:extension)
       tempfile_name       = options.delete(:tempfile_name)
 
-      # Use open-uri's :content_lenth_proc or :progress_proc to raise an
-      # exception early if the file is too large.
-      #
-      # Also disable following redirects, as we'll provide our own
-      # implementation that has the ability to limit the number of redirects.
-      open_uri_options = {
-        content_length_proc: proc { |size|
-          if size && max_size && size > max_size
-            raise Down::TooLarge, "file is too large (#{size/1024/1024}MB, max is #{max_size/1024/1024}MB)"
-          end
-          content_length_proc&.call(size)
-        },
-        progress_proc: proc { |current_size|
-          if max_size && current_size > max_size
-            raise Down::TooLarge, "file is too large (#{current_size/1024/1024}MB, max is #{max_size/1024/1024}MB)"
-          end
-          progress_proc&.call(current_size)
-        },
-        redirect: false,
-      } #: Hash[untyped, untyped]
+      uri = ensure_uri(normalize_uri(url, uri_normalizer:))
 
-      # Handle basic authentication in the :proxy option.
-      if proxy
-        proxy    = URI(proxy)
-        user     = proxy.user
-        password = proxy.password
+      tempfile = nil #: Tempfile?
+      response = nil #: Net::HTTPResponse?
 
-        if user || password
-          proxy.user     = nil
-          proxy.password = nil
+      # :max_redirects comes from DEFAULT_OPTIONS
+      net_http_request(uri, **options) do |resp| # steep:ignore
+        response = resp
 
-          open_uri_options[:proxy_http_basic_authentication] = [proxy.to_s, user, password]
-        else
-          open_uri_options[:proxy] = proxy.to_s
+        response_error!(resp) unless resp.is_a?(Net::HTTPSuccess)
+
+        # Raise an exception early if the file is too large.
+        content_length = resp["Content-Length"]&.to_i
+        too_large!(content_length, max_size) if content_length && max_size && content_length > max_size
+        content_length_proc&.call(content_length)
+
+        extname = extension ? ".#{extension}" : File.extname(resp.uri&.path.to_s)
+        file = tempfile = Tempfile.new([tempfile_name || "down-net_http", extname], binmode: true)
+        size = 0
+
+        resp.read_body do |chunk|
+          file.write(chunk)
+          size += chunk.bytesize
+
+          too_large!(size, max_size) if max_size && size > max_size
+          progress_proc&.call(size)
         end
       end
 
-      open_uri_options.merge!(options, headers)
+      fail Down::Error, "no response received" unless tempfile && response
 
-      uri = ensure_uri(normalize_uri(url, uri_normalizer:))
+      tempfile.open # flush written content
 
-      # Handle basic authentication in the remote URL.
-      if uri.user || uri.password
-        open_uri_options[:http_basic_authentication] ||= [uri.user, uri.password]
-        uri.user = nil
-        uri.password = nil
-      end
+      tempfile = tempfile.extend(Down::NetHttp::DownloadedFile) #: Tempfile & Down::NetHttp::DownloadedFile
+      tempfile.url     = response.uri.to_s
+      tempfile.headers = normalize_headers(response.each_header)
 
-      open_uri_file = open_uri(uri, **open_uri_options)
-
-      # Handle the fact that open-uri returns StringIOs for small files.
-      extname = extension ? ".#{extension}" : File.extname(open_uri_file.base_uri.path.to_s)
-      tempfile = ensure_tempfile(open_uri_file, extname, tempfile_name)
-      OpenURI::Meta.init tempfile, open_uri_file # add back open-uri methods
-      tempfile.extend Down::NetHttp::DownloadedFile
+      # read content in the encoding specified by the charset
+      tempfile.set_encoding(find_encoding(tempfile.charset) || Encoding::BINARY)
 
       download_result(tempfile, destination) #: downloaded_file?
+    rescue
+      tempfile&.close!
+      raise
     end
 
     # Starts retrieving the remote file using Net::HTTP and returns an IO-like
     # object which downloads the response body on-demand.
-    #: (url url, ?rewindable: bool, ?headers: Hash[String, String], ?max_redirects: Integer, ?auth_on_redirect: bool, ?proxy: (String | URI::Generic)?, **untyped) -> ChunkedIO
+    #: (url url, ?rewindable: bool, ?headers: Hash[String, String], ?max_redirects: Integer, ?auth_on_redirect: bool, ?allow_private: bool, ?proxy: (String | URI::Generic | bool)?, **untyped) -> ChunkedIO
     def open(url, ...)
       options = merge_options(@options, ...)
 
@@ -132,6 +169,11 @@ module Down
       end
 
       response = request.resume
+
+      if response.is_a?(Net::HTTPNotModified)
+        request.resume # close HTTP connection
+        raise Down::NotModified
+      end
 
       response_error!(response) unless response.is_a?(Net::HTTPSuccess)
 
@@ -152,62 +194,90 @@ module Down
 
     private
 
-    # Calls open-uri's URI::HTTP#open method. Additionally handles redirects.
-    # Receives String-keyed header kwargs alongside the options, which RBS keyword types can't express.
-    #: (?) -> ((StringIO | Tempfile) & OpenURI::Meta)
-    def open_uri(uri, max_redirects:, auth_on_redirect: false, **options)
-      # @type var uri: URI::HTTP
-      # @type var max_redirects: Integer
-      # @type var auth_on_redirect: bool
-      # @type var options: Hash[Symbol | String, untyped]
+    # Makes a Net::HTTP request and follows redirects. Yields the final
+    # response before its body is read, which can also be a non-successful one.
+    #: (URI::Generic uri, max_redirects: Integer, ?auth_on_redirect: bool, **untyped options) { (Net::HTTPResponse) -> void } -> void
+    def net_http_request(uri, max_redirects:, auth_on_redirect: false, **options, &block)
+      headers = options[:headers] = (options[:headers] || {}).dup
 
       # remember cookies provided by the caller, so that we can tell them apart
       # from cookies collected from redirect responses
-      user_cookie = cookie_header(options)
+      user_cookie = cookie_header(headers)
 
-      begin
-        uri.open(options)
-      rescue OpenURI::HTTPRedirect => exception
-        raise Down::TooManyRedirects, "too many redirects" if max_redirects == 0
-
-        # fail if redirect URI scheme is not http or https
-        begin
-          redirect_uri = ensure_uri(exception.uri)
-        rescue Down::InvalidUrl
-          response = rebuild_response_from_open_uri_exception(exception)
-
-          raise ResponseError.new("Invalid Redirect URI: #{exception.uri}", response)
+      loop do
+        # keep credentials out of the URL, so that redirects don't inherit them
+        if uri.user || uri.password
+          options[:http_basic_authentication] ||= [uri.user, uri.password]
+          uri = uri.dup
+          uri.user = nil
+          uri.password = nil
         end
 
-        # do not leak credentials on redirect
-        options.delete("Authorization") unless auth_on_redirect
-        options.delete(:http_basic_authentication) unless auth_on_redirect
+        response = net_http_response(uri, **options, &block)
 
-        if same_origin?(uri, redirect_uri)
+        return unless redirect?(response)
+
+        raise Down::TooManyRedirects, "too many redirects" if max_redirects == 0
+
+        # fail if redirect URI is not a valid http or https URL
+        begin
+          location = ensure_uri(response["Location"], allow_relative: true)
+        rescue Down::InvalidUrl
+          raise ResponseError.new("Invalid Redirect URI: #{response["Location"]}", response)
+        end
+
+        relative = location.relative?
+        location = uri + location if relative
+        same_origin = same_origin?(uri, location)
+
+        # do not leak credentials on redirect
+        unless auth_on_redirect
+          headers.delete("Authorization")
+          # basic authentication is kept only when the server redirects to a
+          # relative location on the same origin
+          options.delete(:http_basic_authentication) unless relative && same_origin
+        end
+
+        if same_origin
           # forward cookies set by the redirect response
-          forward_cookies(options, exception.io.metas["set-cookie"])
+          forward_cookies(headers, response.get_fields("Set-Cookie"))
         else
           # cookies set by the redirect response are scoped to its origin, so
           # we never send them to another origin, and caller's cookies are
           # treated as credentials
-          set_cookie_header(options, auth_on_redirect ? user_cookie : nil)
+          set_cookie_header(headers, auth_on_redirect ? user_cookie : nil)
         end
 
-        uri = redirect_uri
+        uri = location
         max_redirects -= 1
-        retry
-      rescue OpenURI::HTTPError => exception
-        response = rebuild_response_from_open_uri_exception(exception)
-
-        # open-uri attempts to parse the redirect URI, so we re-raise that exception
-        if exception.message.include?("(Invalid Location URI)")
-          raise ResponseError.new("Invalid Redirect URI: #{response["Location"]}", response)
-        end
-
-        response_error!(response)
-      rescue => exception
-        request_error!(exception)
       end
+    end
+
+    # Makes a single Net::HTTP request. Yields the response before its body is
+    # read, unless it's a redirect that should be followed.
+    #: (URI::Generic uri, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
+    def net_http_response(uri, **options)
+      http, request = create_net_http(uri, **options)
+
+      http.start do
+        http.request(request) do |response|
+          unless redirect?(response)
+            yield response
+            # In certain cases the caller wants to download only one portion
+            # of the file and close the connection, so we tell Net::HTTP that
+            # it shouldn't continue retrieving it.
+            response.instance_variable_set("@read", true)
+          end
+        end
+      end
+    rescue => exception
+      request_error!(exception)
+    end
+
+    # Returns whether the response is a redirect that can be followed.
+    #: (Net::HTTPResponse response) -> bool
+    def redirect?(response)
+      response.is_a?(Net::HTTPRedirection) && !response.is_a?(Net::HTTPNotModified) && !response["Location"].nil?
     end
 
     # Adds name/value pairs from the given Set-Cookie header values to the
@@ -269,98 +339,29 @@ module Down
         uri.port == other_uri.port
     end
 
-    # Converts the given IO into a Tempfile if it isn't one already (open-uri
-    # returns a StringIO when there is less than 10KB of content), and gives
-    # it the specified file extension.
-    #: (StringIO | Tempfile io, String extension, ?String? tempfile_name) -> Tempfile
-    def ensure_tempfile(io, extension, tempfile_name = nil)
-      tempfile = Tempfile.new([tempfile_name || "down-net_http", extension], binmode: true)
-
-      if io.is_a?(Tempfile)
-        # Windows requires file descriptors to be closed before files are moved
-        io.close
-        tempfile.close
-        FileUtils.mv io.path.to_s, tempfile.path.to_s
-      else
-        IO.copy_stream(io, tempfile)
-        io.close
-      end
-
-      tempfile.open
-      tempfile
-    end
-
-    # Makes a Net::HTTP request and follows redirects.
-    #: (URI::Generic uri, max_redirects: Integer, ?auth_on_redirect: bool, **untyped options) { (Net::HTTPResponse) -> void } -> void
-    def net_http_request(uri, max_redirects:, auth_on_redirect: false, **options, &)
-      http, request = create_net_http(uri, **options)
-
-      begin
-        response = http.start do
-          http.request(request) do |resp|
-            unless resp.is_a?(Net::HTTPRedirection)
-              yield resp
-              # In certain cases the caller wants to download only one portion
-              # of the file and close the connection, so we tell Net::HTTP that
-              # it shouldn't continue retrieving it.
-              resp.instance_variable_set("@read", true)
-            end
-          end
-        end
-      rescue => exception
-        request_error!(exception)
-      end
-
-      if response.is_a?(Net::HTTPNotModified)
-        raise Down::NotModified
-      elsif response.is_a?(Net::HTTPRedirection)
-        raise Down::TooManyRedirects if max_redirects == 0
-
-        # fail if redirect URI is not a valid http or https URL
-        begin
-          location = ensure_uri(response["Location"], allow_relative: true)
-        rescue Down::InvalidUrl
-          raise ResponseError.new("Invalid Redirect URI: #{response["Location"]}", response)
-        end
-
-        # do not leak credentials on redirect
-        options[:headers].delete("Authorization") unless auth_on_redirect
-
-        # handle relative redirects
-        if location.relative?
-          location = uri + location
-          uri.user = nil unless auth_on_redirect
-          uri.password = nil unless auth_on_redirect
-        elsif auth_on_redirect && (uri.user || uri.password)
-          # for absolute redirects, carry over URI credentials since the new location won't have them
-          options[:http_basic_authentication] ||= [uri.user, uri.password]
-        end
-
-        # do not leak cookies to other origins on redirect
-        unless auth_on_redirect || same_origin?(uri, location)
-          options[:headers] = options[:headers].reject { |name, _| cookie_header?(name) }
-        end
-
-        net_http_request(location, **options, max_redirects: max_redirects - 1, auth_on_redirect:, &)
-      end
-    end
-
     # Build a Net::HTTP object for making a request.
-    #: (URI::Generic uri, ?proxy: (String | URI::Generic)?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [String?, String?]?, **untyped) -> [Net::HTTP, Net::HTTP::Get]
-    def create_net_http(uri, proxy: nil, ssl_verify_mode: nil, ssl_ca_cert: nil, read_timeout: nil, open_timeout: nil, headers: {}, http_basic_authentication: nil, **)
-      http_class = Net::HTTP
-
-      if proxy
-        proxy = URI(proxy)
-        http_class = Net::HTTP::Proxy(proxy.hostname, proxy.port, proxy.user, proxy.password)
+    #: (URI::Generic uri, ?proxy: (String | URI::Generic | bool)?, ?proxy_http_basic_authentication: [String | URI::Generic, String?, String?]?, ?ssl_verify_mode: Integer?, ?ssl_ca_cert: untyped, ?ssl_min_version: untyped, ?ssl_max_version: untyped, ?read_timeout: Numeric?, ?open_timeout: Numeric?, ?headers: Hash[String, String], ?http_basic_authentication: [String?, String?]?, ?allow_private: bool, **untyped) -> [Net::HTTP, Net::HTTP::Get]
+    def create_net_http(uri, proxy: nil, proxy_http_basic_authentication: nil, ssl_verify_mode: nil, ssl_ca_cert: nil, ssl_min_version: nil, ssl_max_version: nil, read_timeout: nil, open_timeout: nil, headers: {}, http_basic_authentication: nil, allow_private: true, **)
+      if proxy_http_basic_authentication
+        proxy, proxy_user, proxy_password = proxy_http_basic_authentication
       end
 
-      http = http_class.new(uri.host, uri.port)
+      if proxy == false
+        http = Net::HTTP.new(uri.host.to_s, uri.port, nil) # don't use the proxy from environment variables
+      elsif proxy.is_a?(String) || proxy.is_a?(URI::Generic)
+        proxy = URI(proxy)
+        http_class = Net::HTTP::Proxy(proxy.hostname, proxy.port, proxy_user || proxy.user, proxy_password || proxy.password)
+        http = http_class.new(uri.host, uri.port)
+      else
+        http = Net::HTTP.new(uri.host.to_s, uri.port)
+      end
 
-      # Handle SSL parameters (taken from the open-uri implementation).
+      # Handle SSL parameters.
       if uri.is_a?(URI::HTTPS)
         http.use_ssl = true
         http.verify_mode = ssl_verify_mode || OpenSSL::SSL::VERIFY_PEER
+        http.min_version = ssl_min_version if ssl_min_version
+        http.max_version = ssl_max_version if ssl_max_version
         store = OpenSSL::X509::Store.new
         if ssl_ca_cert
           Array(ssl_ca_cert).each do |cert|
@@ -375,12 +376,55 @@ module Down
       http.read_timeout = read_timeout
       http.open_timeout = open_timeout
 
+      unless allow_private
+        address = public_address(uri.hostname.to_s, timeout: open_timeout)
+        # Connect to the address we've checked, so that the host cannot resolve
+        # to a different one when connecting. A proxy resolves the host itself.
+        http.ipaddr = address unless http.proxy?
+      end
+
       get = Net::HTTP::Get.new(uri, headers.to_h)
 
       user, password = http_basic_authentication || [uri.user, uri.password]
       get.basic_auth(user.to_s, password.to_s) if user || password
 
       [http, get]
+    end
+
+    # Resolves the host and returns the first IP address that's publicly
+    # routable, raising an exception if there is none.
+    #: (String host, ?timeout: Numeric?) -> String
+    def public_address(host, timeout: nil)
+      addresses = Timeout.timeout(timeout, Net::OpenTimeout) do
+        Addrinfo.getaddrinfo(host, nil, nil, :STREAM).map(&:ip_address)
+      end
+
+      addresses.find { |address| public_address?(address) } or
+        raise Down::ForbiddenAddress, "#{host} doesn't resolve to a public IP address"
+    end
+
+    # Returns whether the IP address is publicly routable, as opposed to
+    # loopback, private, link-local and other special-purpose addresses.
+    #: (String address) -> bool
+    def public_address?(address)
+      ip = IPAddr.new(address.sub(/%.*\z/, "")) # strip IPv6 zone identifier
+
+      return false if NON_PUBLIC_RANGES.any? { |range| range.include?(ip) }
+
+      _, position = EMBEDDED_IPV4_RANGES.find { |range, _| range.include?(ip) }
+      return true unless position
+
+      ipv4 = IPAddr.new_ntoh([(ip.to_i >> position) & 0xffffffff].pack("N"))
+
+      NON_PUBLIC_RANGES.none? { |range| range.include?(ipv4) }
+    rescue IPAddr::InvalidAddressError
+      false
+    end
+
+    # Raises an exception for exceeded maximum size.
+    #: (Integer size, Integer max_size) -> bot
+    def too_large!(size, max_size)
+      raise Down::TooLarge, "file is too large (#{size/1024/1024}MB, max is #{max_size/1024/1024}MB)"
     end
 
     # Yields chunks of the response body to the block.
@@ -431,28 +475,6 @@ module Down
       uri_normalizer.call(url)
     end
 
-    # When open-uri raises an exception, it doesn't expose the response object.
-    # Fortunately, the exception object holds response data that can be used to
-    # rebuild the Net::HTTP response object.
-    #: (OpenURI::HTTPError exception) -> Net::HTTPResponse
-    def rebuild_response_from_open_uri_exception(exception)
-      code, message = exception.io.status
-      message ||= "Unknown"
-
-      response_class = Net::HTTPResponse::CODE_TO_OBJ.fetch(code) do |c|
-        Net::HTTPResponse::CODE_CLASS_TO_OBJ.fetch(c[0]) do
-          Net::HTTPUnknownResponse
-        end
-      end
-      response = response_class.new(nil, code, message)
-
-      exception.io.metas.each do |name, values|
-        values.each { |value| response.add_field(name, value) }
-      end
-
-      response
-    end
-
     # Raises non-sucessful response as a Down::ResponseError.
     #: (Net::HTTPResponse response) -> bot
     def response_error!(response)
@@ -496,19 +518,37 @@ module Down
       end
     end
 
-    # Defines some additional attributes for the returned Tempfile (on top of what
-    # OpenURI::Meta already defines).
-    # @rbs module-self OpenURI::Meta
+    # Returns the encoding with the given name, if it exists.
+    #: (String? name) -> Encoding?
+    def find_encoding(name)
+      Encoding.find(name) if name
+    rescue ArgumentError
+      nil
+    end
+
+    # Defines some additional attributes for the returned Tempfile.
     module DownloadedFile
+      attr_accessor :url #: String
+      attr_accessor :headers #: Hash[String, String]
+
       #: () -> String?
       def original_filename
-        Utils.filename_from_content_disposition(meta["content-disposition"]) ||
-        Utils.filename_from_path(base_uri.path.to_s)
+        Utils.filename_from_content_disposition(headers["Content-Disposition"]) ||
+        Utils.filename_from_path(URI(url).path.to_s)
       end
 
       #: () -> String?
       def content_type
-        super unless meta["content-type"].to_s.empty?
+        content_type = headers["Content-Type"].to_s.split(";").first.to_s.strip.downcase
+        content_type unless content_type.empty?
+      end
+
+      # Returns the charset from the Content-Type header, defaulting to UTF-8
+      # for text types (RFC 6838, section 4.2.1).
+      #: () -> String?
+      def charset
+        charset = headers["Content-Type"].to_s[/;\s*charset\s*=\s*"?([^";\s]+)/i, 1]&.downcase
+        charset || ("utf-8" if content_type&.start_with?("text/"))
       end
     end
   end

@@ -57,6 +57,10 @@ gems:
   version: 1.4.3
   source:
     type: rubygems
+- name: ipaddr
+  version: '0'
+  source:
+    type: stdlib
 - name: json
   version: '0'
   source:
@@ -86,10 +90,6 @@ gems:
   source:
     type: stdlib
 - name: net-protocol
-  version: '0'
-  source:
-    type: stdlib
-- name: open-uri
   version: '0'
   source:
     type: stdlib

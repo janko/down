@@ -1,3 +1,27 @@
+## HEAD
+
+* Add `:allow_private` option to `Down::NetHttp` and `Down::Httpx`, which when set to `false` refuses URLs and redirects that resolve to non-public IP addresses by raising `Down::ForbiddenAddress`, and makes `Down::NetHttp` connect to the checked IP address (@janko)
+
+* Raise `ArgumentError` in `Down::Http` when `:allow_private` option is set to `false`, as it's not supported there (@janko)
+
+* Implement `Down::NetHttp#download` on top of `Net::HTTP` instead of open-uri, sharing the request and redirect handling with `Down::NetHttp#open` (@janko)
+
+* **BREAKING:** The `Tempfile` returned by `Down::NetHttp#download` no longer includes `OpenURI::Meta`, so `#meta`, `#metas`, `#base_uri`, `#status`, `#last_modified` and `#content_encoding` are not available anymore. Use `#headers` and `#url` instead, which were added to match other backends (@janko)
+
+* Stop requiring `open-uri` in `Down::NetHttp` (@janko)
+
+* Forward cookies set by same-origin redirect responses in `Down::NetHttp#open`, like `Down::NetHttp#download` does (@janko)
+
+* Keep basic authentication credentials in `Down::NetHttp#download` when the server redirects to a relative location, like `Down::NetHttp#open` does (@janko)
+
+* Remove `:http_basic_authentication` credentials in `Down::NetHttp#open` on redirects to an absolute URL, as it was already done for credentials from the URL (@janko)
+
+* Raise `Down::ResponseError` in `Down::NetHttp#open` on redirect responses without a `Location` header (@janko)
+
+* Add `:ssl_min_version`, `:ssl_max_version`, `:proxy_http_basic_authentication` and `proxy: false` options to `Down::NetHttp#open` (@janko)
+
+* Ignore unknown options in `Down::NetHttp#download` instead of raising `ArgumentError`, like `Down::NetHttp#open` does (@janko)
+
 ## 6.0.0 (2026-11-22)
 
 * Remove deprecated wget backend (@janko)

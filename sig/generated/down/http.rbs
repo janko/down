@@ -29,8 +29,8 @@ module Down
     # : (url url, ?method: HTTP::verb | String, **untyped) ?{ ((HTTP::Session | HTTP::Client)) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
     def request: (url url, ?method: HTTP::verb | String, **untyped) ?{ (HTTP::Session | HTTP::Client) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
 
-    # : (HTTP::verb | String method, url url, **untyped) ?{ ((HTTP::Session | HTTP::Client)) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
-    def send_request: (HTTP::verb | String method, url url, **untyped) ?{ (HTTP::Session | HTTP::Client) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
+    # : (HTTP::verb | String method, url url, ?allow_private: bool, **untyped) ?{ ((HTTP::Session | HTTP::Client)) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
+    def send_request: (HTTP::verb | String method, url url, ?allow_private: bool, **untyped) ?{ (HTTP::Session | HTTP::Client) -> (HTTP::Session | HTTP::Client) } -> HTTP::Response
 
     # Yields chunks of the response body to the block.
     # : (HTTP::Response response) { (String) -> void } -> void
