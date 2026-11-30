@@ -377,7 +377,7 @@ module Down
       http.ignore_eof   = false # fail when the body is shorter than Content-Length
 
       # A path is passed instead of the URI, because for an IPv6 host
-      # Net::HTTP before 0.7 fails to update the request URI from the Host
+      # Net::HTTP before 0.8 fails to update the request URI from the Host
       # header. Net::HTTP then sets the Host header itself.
       http_uri = uri #: URI::HTTP
       get = Net::HTTP::Get.new(http_uri.request_uri, headers.to_h)
