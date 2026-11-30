@@ -8,6 +8,8 @@ require "zlib"
 require "socket"
 require "json"
 require "base64"
+require "openssl"
+require "tmpdir"
 
 describe Down do
   # Serves a fixed raw HTTP response, for cases Puma won't produce.
@@ -23,6 +25,51 @@ describe Down do
   ensure
     thread&.kill
     server&.close
+  end
+
+  # Serves a fixed response over TLS, yielding the server URL and the path to
+  # its self-signed certificate, which is valid for localhost.
+  def with_tls_server(max_version: nil)
+    key = OpenSSL::PKey::RSA.new(2048)
+    cert = OpenSSL::X509::Certificate.new
+    cert.version    = 2
+    cert.serial     = 1
+    cert.subject    = cert.issuer = OpenSSL::X509::Name.parse("/CN=localhost")
+    cert.public_key = key.public_key
+    cert.not_before = Time.now - 60
+    cert.not_after  = Time.now + 3600
+    extensions = OpenSSL::X509::ExtensionFactory.new(cert, cert)
+    cert.add_extension extensions.create_extension("basicConstraints", "CA:TRUE", true)
+    cert.add_extension extensions.create_extension("subjectAltName", "DNS:localhost")
+    cert.sign(key, OpenSSL::Digest.new("SHA256"))
+
+    context = OpenSSL::SSL::SSLContext.new
+    context.cert = cert
+    context.key  = key
+    context.max_version = max_version if max_version
+
+    tcp_server = TCPServer.new("127.0.0.1", 0)
+    server = OpenSSL::SSL::SSLServer.new(tcp_server, context)
+    thread = Thread.new do
+      loop do
+        socket = server.accept
+        nil until [nil, "\r\n"].include?(socket.gets)
+        socket.write("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc")
+        socket.close
+      rescue OpenSSL::SSL::SSLError, SystemCallError, EOFError
+        # failed handshake, keep accepting
+      end
+    end
+
+    Dir.mktmpdir do |dir|
+      cert_path = File.join(dir, format("%08x.0", cert.subject.hash)) # name OpenSSL looks up in a directory
+      File.write(cert_path, cert.to_pem)
+
+      yield "https://localhost:#{tcp_server.addr[1]}/", cert_path
+    end
+  ensure
+    thread&.kill
+    tcp_server&.close
   end
 
   # Same server as $httpbin, but a different origin (host differs).
@@ -376,6 +423,12 @@ describe Down do
 
     it "raises on not modified" do
       assert_raises(Down::NotModified) { Down::NetHttp.download("#{$httpbin}/status/304") }
+    end
+
+    it "closes the connection when download fails" do
+      Down::ChunkedIO.any_instance.expects(:close).once
+
+      assert_raises(Down::TooLarge) { Down::NetHttp.download("#{$httpbin}/stream-bytes/100", max_size: 50) }
     end
 
     it "doesn't convert exceptions raised by given procs" do
@@ -767,6 +820,65 @@ describe Down do
       end
     end
 
+    describe "##{method} over TLS" do
+      it "verifies the certificate with :ssl_ca_cert file" do
+        with_tls_server do |url, cert_path|
+          assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: cert_path).read
+        end
+      end
+
+      it "verifies the certificate with :ssl_ca_cert directory" do
+        with_tls_server do |url, cert_path|
+          assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: File.dirname(cert_path)).read
+          assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: [File.dirname(cert_path)]).read
+        end
+      end
+
+      it "raises SSL error when the certificate isn't trusted" do
+        with_tls_server do |url, _|
+          assert_raises(Down::SSLError) { Down::NetHttp.send(method, url) }
+        end
+      end
+
+      it "raises SSL error when the certificate isn't valid for the host" do
+        with_tls_server do |url, cert_path|
+          assert_raises(Down::SSLError) do
+            Down::NetHttp.send(method, url.sub("localhost", "127.0.0.1"), ssl_ca_cert: cert_path)
+          end
+        end
+      end
+
+      it "accepts :ssl_verify_mode" do
+        with_tls_server do |url, _|
+          assert_equal "abc", Down::NetHttp.send(method, url, ssl_verify_mode: OpenSSL::SSL::VERIFY_NONE).read
+        end
+      end
+
+      it "accepts :ssl_min_version and :ssl_max_version" do
+        with_tls_server(max_version: :TLS1_2) do |url, cert_path|
+          assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: cert_path, ssl_max_version: :TLS1_2).read
+
+          assert_raises(Down::SSLError) do
+            Down::NetHttp.send(method, url, ssl_ca_cert: cert_path, ssl_min_version: :TLS1_3)
+          end
+        end
+      end
+
+      it "verifies the certificate against the host when connecting to a checked address" do
+        Down::NetHttp.any_instance.stubs(:public_address?).returns(true)
+
+        with_tls_server do |url, cert_path|
+          assert_equal "abc", Down::NetHttp.send(method, url, ssl_ca_cert: cert_path, allow_private: false).read
+
+          Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("127.0.0.1", 0)])
+
+          assert_raises(Down::SSLError) do
+            Down::NetHttp.send(method, url.sub("localhost", "example.invalid"), ssl_ca_cert: cert_path, allow_private: false)
+          end
+        end
+      end
+    end
+
     describe "##{method} without :allow_private" do
       before do
         @port = URI($httpbin).port
@@ -826,6 +938,27 @@ describe Down do
         end
       end
 
+      it "checks the address when using a proxy, but lets the proxy connect" do
+        assert_raises(Down::ForbiddenAddress) do
+          Down::NetHttp.send(method, "#{$httpbin}/get", proxy: $httpbin, allow_private: false)
+        end
+
+        # nothing listens on the resolved address, so the request succeeds only if it's not connected to
+        Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("192.0.2.1", 0)])
+        Down::NetHttp.any_instance.stubs(:public_address?).returns(true)
+
+        io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", proxy: $httpbin, allow_private: false)
+        assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
+      end
+
+      it "raises timeout error when resolving the host takes too long" do
+        Timeout.expects(:timeout).with(0.5, Net::OpenTimeout).raises(Net::OpenTimeout)
+
+        assert_raises(Down::TimeoutError) do
+          Down::NetHttp.send(method, "http://example.com/", allow_private: false, open_timeout: 0.5)
+        end
+      end
+
       it "raises connection errors when host cannot be resolved" do
         assert_raises(Down::ConnectionError) { Down::NetHttp.send(method, "http://example.invalid/", allow_private: false) }
       end
@@ -842,6 +975,16 @@ describe Down do
         net_http = Down::NetHttp.new(allow_private: false)
         assert_raises(Down::ForbiddenAddress) { net_http.send(method, "#{$httpbin}/get") }
       end
+    end
+  end
+
+  describe "#forward_cookies" do
+    it "ignores malformed cookies" do
+      headers = { "Cookie" => "flag; a=1; ; =x" }
+
+      Down::NetHttp.new.send(:forward_cookies, headers, ["b=2; Path=/", "novalue", "=noname; Path=/", " =blank"])
+
+      assert_equal({ "Cookie" => "flag; a=1; b=2" }, headers)
     end
   end
 

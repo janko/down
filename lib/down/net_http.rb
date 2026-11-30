@@ -108,13 +108,14 @@ module Down
 
       begin
         response = io.data[:response] #: Net::HTTPResponse
+        uri      = response.uri #: URI::Generic
 
         # Raise an exception early if the file is too large.
         content_length = response["Content-Length"]&.to_i
         too_large!(content_length, max_size) if content_length && max_size && content_length > max_size
         content_length_proc&.call(content_length)
 
-        extname  = extension ? ".#{extension}" : File.extname(response.uri&.path.to_s)
+        extname  = extension ? ".#{extension}" : File.extname(uri.path.to_s)
         tempfile = Tempfile.new([tempfile_name || "down-net_http", extname], binmode: true)
 
         io.each_chunk do |chunk|
@@ -127,7 +128,7 @@ module Down
         tempfile.open # flush written content
 
         tempfile = tempfile.extend(Down::NetHttp::DownloadedFile) #: Tempfile & Down::NetHttp::DownloadedFile
-        tempfile.url     = response.uri.to_s
+        tempfile.url     = uri.to_s
         tempfile.headers = normalize_headers(response.each_header)
 
         # read content in the encoding specified by the charset
@@ -265,7 +266,7 @@ module Down
           end
         end
       ensure
-        http.finish if http.started?
+        http.finish
       end
     rescue => exception
       request_error!(exception)

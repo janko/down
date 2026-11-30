@@ -475,6 +475,12 @@ describe Down::ChunkedIO do
   end
 
   describe "#readpartial" do
+    it "reads the next chunk without maxlen" do
+      io = chunked_io(chunks: ["ab", "c"].each)
+      assert_equal "ab", io.readpartial
+      assert_equal "c", io.readpartial
+    end
+
     describe "with maxlen" do
       it "reads specified number of bytes" do
         io = chunked_io(chunks: ["ab", "c"].each)
