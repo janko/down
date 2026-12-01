@@ -81,7 +81,7 @@ class Httpbin
 
     when "/redirect-to"
       url = req.GET["url"].to_s
-      [302, { "Location" => url }, []]
+      [req.GET.fetch("status_code", 302).to_i, { "Location" => url }, []]
 
     when "/cookies/set"
       params = req.GET.dup

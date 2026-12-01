@@ -82,6 +82,9 @@ module Down
         tempfile = tempfile.extend(Down::NetHttp::DownloadedFile) #: Tempfile & Down::NetHttp::DownloadedFile
         tempfile.url     = uri.to_s
         tempfile.headers = normalize_headers(response.each_header)
+        # for the deprecated OpenURI::Meta methods
+        tempfile.instance_variable_set(:@status, [response.code, response.message])
+        tempfile.instance_variable_set(:@metas, response.each_name.to_h { |name| [name, response.get_fields(name)] })
 
         # read content in the encoding specified by the charset
         tempfile.set_encoding(find_encoding(tempfile.charset) || Encoding::BINARY)
@@ -273,10 +276,15 @@ module Down
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
-    # Returns whether the response is a redirect that can be followed.
+    # Returns whether the response is a redirect that can be followed. The
+    # Location of a 305 response is a proxy to repeat the request through,
+    # which clients shouldn't follow for security reasons (RFC 9110).
     #: (Net::HTTPResponse response) -> bool
     def redirect?(response)
-      response.is_a?(Net::HTTPRedirection) && !response.is_a?(Net::HTTPNotModified) && !response["Location"].nil?
+      response.is_a?(Net::HTTPRedirection) &&
+        !response.is_a?(Net::HTTPNotModified) &&
+        !response.is_a?(Net::HTTPUseProxy) &&
+        !response["Location"].nil?
     end
 
     # Adds name/value pairs from the given Set-Cookie header values to the
@@ -511,6 +519,65 @@ module Down
       def charset
         charset = headers["Content-Type"].to_s[/;\s*charset\s*=\s*"?([^";\s]+)/i, 1]&.downcase
         charset || ("utf-8" if content_type&.start_with?("text/"))
+      end
+
+      # The methods below were defined by OpenURI::Meta when #download was
+      # implemented with open-uri, and are kept for backwards compatibility.
+
+      # @rbs @status: [String, String]
+      # @rbs @metas: Hash[String, Array[String]]
+
+      # Deprecated, use #headers instead.
+      #: () -> Hash[String, String]
+      def meta
+        deprecation_warning(:meta, "#headers")
+        @metas.transform_values { |values| values.join(", ") }
+      end
+
+      # Deprecated, use #headers instead.
+      #: () -> Hash[String, Array[String]]
+      def metas
+        deprecation_warning(:metas, "#headers")
+        @metas.transform_values(&:dup)
+      end
+
+      # Deprecated, use #url instead.
+      #: () -> URI::Generic
+      def base_uri
+        deprecation_warning(:base_uri, "#url")
+        URI(url)
+      end
+
+      # Deprecated, #download only returns files for successful responses.
+      #: () -> [String, String]
+      def status
+        deprecation_warning(:status)
+        @status.dup
+      end
+
+      # Deprecated, use #headers instead.
+      #: () -> Time?
+      def last_modified
+        deprecation_warning(:last_modified, "#headers")
+        require "time"
+        Time.httpdate(@metas["last-modified"].join(", ")) if @metas["last-modified"]
+      end
+
+      # Deprecated, use #headers instead.
+      #: () -> Array[String]
+      def content_encoding
+        deprecation_warning(:content_encoding, "#headers")
+        @metas["content-encoding"].to_a.join(",").split(",").map { |value| value.strip.downcase }.reject(&:empty?)
+      end
+
+      private
+
+      #: (Symbol name, ?String? replacement) -> void
+      def deprecation_warning(name, replacement = nil)
+        message = "Down::NetHttp::DownloadedFile##{name} is deprecated and will be removed in Down 7.0"
+        message += ", use #{replacement} instead" if replacement
+        # Tempfile is a delegator, which would add a frame for a method_missing call
+        ::Kernel.warn "#{message}.", uplevel: 2
       end
     end
   end

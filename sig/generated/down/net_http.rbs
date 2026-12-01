@@ -57,7 +57,9 @@ module Down
     # : () -> Float
     def monotonic_time: () -> Float
 
-    # Returns whether the response is a redirect that can be followed.
+    # Returns whether the response is a redirect that can be followed. The
+    # Location of a 305 response is a proxy to repeat the request through,
+    # which clients shouldn't follow for security reasons (RFC 9110).
     # : (Net::HTTPResponse response) -> bool
     def redirect?: (Net::HTTPResponse response) -> bool
 
@@ -143,6 +145,39 @@ module Down
       # for text types (RFC 6838, section 4.2.1).
       # : () -> String?
       def charset: () -> String?
+
+      @status: [ String, String ]
+
+      @metas: Hash[String, Array[String]]
+
+      # Deprecated, use #headers instead.
+      # : () -> Hash[String, String]
+      def meta: () -> Hash[String, String]
+
+      # Deprecated, use #headers instead.
+      # : () -> Hash[String, Array[String]]
+      def metas: () -> Hash[String, Array[String]]
+
+      # Deprecated, use #url instead.
+      # : () -> URI::Generic
+      def base_uri: () -> URI::Generic
+
+      # Deprecated, #download only returns files for successful responses.
+      # : () -> [String, String]
+      def status: () -> [ String, String ]
+
+      # Deprecated, use #headers instead.
+      # : () -> Time?
+      def last_modified: () -> Time?
+
+      # Deprecated, use #headers instead.
+      # : () -> Array[String]
+      def content_encoding: () -> Array[String]
+
+      private
+
+      # : (Symbol name, ?String? replacement) -> void
+      def deprecation_warning: (Symbol name, ?String? replacement) -> void
     end
   end
 end

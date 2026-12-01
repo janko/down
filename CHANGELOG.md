@@ -2,13 +2,19 @@
 
 * Add `:allow_private` option to all backends, which when set to `false` refuses URLs and redirects that resolve to non-public IP addresses by raising `Down::ForbiddenAddress`, and makes `Down::NetHttp` and `Down::Http` connect to the checked IP addresses (@janko)
 
-* Raise `ArgumentError` in `Down::Http` when `:allow_private` option is set to `false` and a proxy is used, as the proxy is the one connecting to the host (@janko)
-
 * Implement `Down::NetHttp#download` on top of `Net::HTTP` instead of open-uri, sharing the request and redirect handling with `Down::NetHttp#open` (@janko)
 
-* **BREAKING:** The `Tempfile` returned by `Down::NetHttp#download` no longer includes `OpenURI::Meta`, so `#meta`, `#metas`, `#base_uri`, `#status`, `#last_modified` and `#content_encoding` are not available anymore. Use `#headers` and `#url` instead, which were added to match other backends (@janko)
+* Add `#headers` and `#url` to the `Tempfile` returned by `Down::NetHttp#download`, to match other backends (@janko)
+
+* Deprecate `#meta`, `#metas`, `#base_uri`, `#status`, `#last_modified` and `#content_encoding` on the `Tempfile` returned by `Down::NetHttp#download`, use `#headers` and `#url` instead. The `Tempfile` no longer includes `OpenURI::Meta`, these methods are now defined by `Down::NetHttp::DownloadedFile`. Its `#content_type` and `#charset` don't come from `OpenURI::Meta` anymore either, so `#content_type` no longer returns `"application/octet-stream"` for an invalid `Content-Type` header, and `#charset` ignores a given block (@janko)
 
 * Stop requiring `open-uri` in `Down::NetHttp` (@janko)
+
+* Fix `proxy: false` being ignored in `Down::NetHttp#download`, which used proxies from environment variables anyway (@janko)
+
+* Follow 300 responses with a `Location` header in `Down::NetHttp#download`, like `Down::NetHttp#open` does (@janko)
+
+* Stop following 305 Use Proxy responses as redirects in `Down::NetHttp#open`, and raise `Down::ResponseError` instead, like `Down::NetHttp#download` did (@janko)
 
 * Forward cookies set by same-origin redirect responses in `Down::NetHttp#open`, like `Down::NetHttp#download` does (@janko)
 

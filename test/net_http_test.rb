@@ -293,6 +293,42 @@ describe Down do
       assert_equal "#{$httpbin}/get", tempfile.url
     end
 
+    it "adds deprecated OpenURI::Meta methods" do
+      headers = "Key=Value&Last-Modified=#{CGI.escape("Wed, 21 Oct 2015 07:28:00 GMT")}&Content-Encoding=#{CGI.escape("Foo, BAR")}"
+      tempfile = Down::NetHttp.download("#{$httpbin}/redirect-to?url=#{CGI.escape("#{$httpbin}/response-headers?#{headers}")}")
+
+      warnings = []
+      Kernel.stubs(:warn).with { |message, **| warnings << message }
+
+      assert_equal "Value", tempfile.meta["key"]
+      assert_equal "application/json", tempfile.meta["content-type"]
+      assert_equal ["Value"], tempfile.metas["key"]
+      assert_equal URI("#{$httpbin}/response-headers?#{headers}"), tempfile.base_uri
+      assert_equal ["200", "OK"], tempfile.status
+      assert_equal Time.utc(2015, 10, 21, 7, 28, 0), tempfile.last_modified
+      assert_equal ["foo", "bar"], tempfile.content_encoding
+
+      assert_equal [
+        "Down::NetHttp::DownloadedFile#meta is deprecated and will be removed in Down 7.0, use #headers instead.",
+        "Down::NetHttp::DownloadedFile#meta is deprecated and will be removed in Down 7.0, use #headers instead.",
+        "Down::NetHttp::DownloadedFile#metas is deprecated and will be removed in Down 7.0, use #headers instead.",
+        "Down::NetHttp::DownloadedFile#base_uri is deprecated and will be removed in Down 7.0, use #url instead.",
+        "Down::NetHttp::DownloadedFile#status is deprecated and will be removed in Down 7.0.",
+        "Down::NetHttp::DownloadedFile#last_modified is deprecated and will be removed in Down 7.0, use #headers instead.",
+        "Down::NetHttp::DownloadedFile#content_encoding is deprecated and will be removed in Down 7.0, use #headers instead.",
+      ], warnings
+
+      tempfile = Down::NetHttp.download("#{$httpbin}/get")
+      assert_nil tempfile.last_modified
+      assert_equal [], tempfile.content_encoding
+    end
+
+    it "warns about deprecated OpenURI::Meta methods from the caller" do
+      tempfile = Down::NetHttp.download("#{$httpbin}/get")
+      error = assert_raises(RuntimeError) { tempfile.meta } # test/support/warnings.rb raises on our warnings
+      assert_match "#{__FILE__}:#{__LINE__ - 1}: warning: Down::NetHttp::DownloadedFile#meta is deprecated", error.message
+    end
+
     it "adds #charset extracted from Content-Type" do
       tempfile = Down::NetHttp.download("#{$httpbin}/encoding/utf8")
       assert_equal "utf-8", tempfile.charset
@@ -450,6 +486,18 @@ describe Down do
       end
     end
 
+    it "follows redirects with any status" do
+      [300, 301, 302, 303, 307, 308].each do |status|
+        tempfile = Down::NetHttp.download("#{$httpbin}/redirect-to?status_code=#{status}&url=#{CGI.escape("#{$httpbin}/get")}")
+        assert_equal "#{$httpbin}/get", tempfile.url
+      end
+    end
+
+    it "doesn't follow 305 Use Proxy responses" do
+      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/redirect-to?status_code=305&url=#{CGI.escape("#{$httpbin}/get")}") }
+      assert_equal "305 Use Proxy", error.message
+    end
+
     it "raises response error on redirects without location" do
       error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/status/302") }
       assert_equal "302 Found", error.message
@@ -534,6 +582,11 @@ describe Down do
       assert_equal "#{$httpbin}/get", JSON.parse(io.read)["url"]
       io = Down::NetHttp.open("#{$httpbin}/relative-redirect/1")
       assert_equal "#{$httpbin}/get", JSON.parse(io.read)["url"]
+    end
+
+    it "doesn't follow 305 Use Proxy responses" do
+      error = assert_raises(Down::ResponseError) { Down::NetHttp.open("#{$httpbin}/redirect-to?status_code=305&url=#{CGI.escape("#{$httpbin}/get")}") }
+      assert_equal "305 Use Proxy", error.message
     end
 
     it "removes Authorization header on  redirects" do
