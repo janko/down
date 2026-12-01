@@ -1,4 +1,4 @@
-## HEAD
+## 6.1.0 (2026-12-01)
 
 * Add `:allow_private` option to all backends, which when set to `false` refuses URLs and redirects that resolve to non-public IP addresses by raising `Down::ForbiddenAddress`, and makes `Down::NetHttp` and `Down::Http` connect to the checked IP addresses (@janko)
 
