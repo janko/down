@@ -1,4 +1,4 @@
-## HEAD
+## 6.1.1 (2026-12-03)
 
 * Raise `ArgumentError` in `Down::NetHttp` and `Down::Httpx` when `allow_private: false` is combined with a proxy, like `Down::Http` already did, as the proxy resolves the host itself, which bypasses the address check. `Down::Httpx` previously checked the address of the proxy instead of the host (@janko)
 
