@@ -333,6 +333,27 @@ describe Down::Httpx do
       end
     end
 
+    it "is not supported with a proxy" do
+      proxy = { uri: $httpbin }
+
+      assert_raises(ArgumentError) { Down::Httpx.open("#{$httpbin}/get", allow_private: false, proxy: proxy) }
+      assert_raises(ArgumentError) { Down::Httpx.new { |client| client.plugin(:proxy) }.open("#{$httpbin}/get", allow_private: false) }
+      assert_raises(ArgumentError) do
+        Down::Httpx.open("#{$httpbin}/get", allow_private: false) { |client| client.plugin(:proxy).with(proxy: proxy) }
+      end
+      assert_raises(ArgumentError) do
+        Down::Httpx.download("#{$httpbin}/get", allow_private: false) { |client| client.plugin(:proxy).with(proxy: proxy) }
+      end
+    end
+
+    it "ignores proxy from environment variables" do
+      ENV["http_proxy"] = $httpbin
+      # the request would succeed through the proxy, as it doesn't resolve the host
+      assert_raises(HTTPX::ResolveError) { Down::Httpx.open("http://example.invalid/get", allow_private: false) }
+    ensure
+      ENV.delete("http_proxy")
+    end
+
     it "can be enabled" do
       tempfile = Down::Httpx.download("#{$httpbin}/bytes/100", allow_private: true)
       assert_equal 100, tempfile.size

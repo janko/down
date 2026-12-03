@@ -79,9 +79,11 @@ Down.backend Down::NetHttp.new(allow_private: false)
 
 The option is supported by all backends (`Down::Httpx` uses HTTPX's
 [`:ssrf_filter` plugin][httpx ssrf_filter]). When the request is made through a
-proxy, it's the proxy that resolves the host and connects to it. In that case
-`Down::NetHttp` can only check the address the host resolves to locally, while
-`Down::Http` raises an `ArgumentError`.
+proxy, it's the proxy that resolves the host and connects to it, so the address
+cannot be checked. That's why all backends raise an `ArgumentError` when a proxy
+is configured, and `Down::NetHttp` doesn't use the proxy from the `http_proxy`
+environment variable. If you need to make requests through a proxy, refuse
+non-public addresses on the proxy instead.
 
 ### Destination
 

@@ -205,6 +205,16 @@ module Down
     # read, unless it's a redirect that should be followed.
     #: (URI::Generic uri, ?allow_private: bool, **untyped options) { (Net::HTTPResponse) -> void } -> Net::HTTPResponse
     def net_http_response(uri, allow_private: true, **options)
+      unless allow_private
+        # a proxy would be the one connecting to the host, so fail loudly
+        # instead of making a request we cannot check
+        if options[:proxy] || options[:proxy_http_basic_authentication]
+          raise ArgumentError, "Down::NetHttp doesn't support disabling the :allow_private option when using a proxy"
+        end
+
+        options[:proxy] = false # don't use the proxy from environment variables
+      end
+
       http, request = create_net_http(uri, **options)
 
       start_connection(http, allow_private:)
@@ -247,12 +257,6 @@ module Down
       deadline     = monotonic_time + open_timeout if open_timeout
 
       addresses = Utils.public_addresses(http.address, timeout: open_timeout)
-
-      # a proxy resolves the host itself
-      if http.proxy?
-        http.start
-        return
-      end
 
       addresses.each_with_index do |address, index|
         if deadline

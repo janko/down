@@ -1023,17 +1023,25 @@ describe Down do
         end
       end
 
-      it "checks the address when using a proxy, but lets the proxy connect" do
-        assert_raises(Down::ForbiddenAddress) do
-          Down::NetHttp.send(method, "#{$httpbin}/get", proxy: $httpbin, allow_private: false)
+      it "is not supported with a proxy" do
+        assert_raises(ArgumentError) { Down::NetHttp.send(method, "#{$httpbin}/get", allow_private: false, proxy: $httpbin) }
+        assert_raises(ArgumentError) { Down::NetHttp.send(method, "#{$httpbin}/get", allow_private: false, proxy: URI($httpbin)) }
+        assert_raises(ArgumentError) { Down::NetHttp.new(proxy: $httpbin).send(method, "#{$httpbin}/get", allow_private: false) }
+        assert_raises(ArgumentError) do
+          Down::NetHttp.send(method, "#{$httpbin}/get", allow_private: false, proxy_http_basic_authentication: [$httpbin, "user", "password"])
         end
+      end
 
-        # nothing listens on the resolved address, so the request succeeds only if it's not connected to
-        Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("192.0.2.1", 0)])
+      it "ignores proxy from environment variables" do
+        # nothing listens on the proxy address, so the request succeeds only if the proxy isn't used
+        ENV["http_proxy"] = "http://192.0.2.1:8080"
+        Addrinfo.stubs(:getaddrinfo).returns([Addrinfo.tcp("127.0.0.1", 0)])
         Down::Utils.stubs(:public_address?).returns(true)
 
-        io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", proxy: $httpbin, allow_private: false)
+        io = Down::NetHttp.send(method, "http://example.invalid:#{@port}/get", allow_private: false, open_timeout: 0.5)
         assert_equal "http://example.invalid:#{@port}/get", JSON.parse(io.read)["url"]
+      ensure
+        ENV.delete("http_proxy")
       end
 
       it "raises timeout error when resolving the host takes too long" do
