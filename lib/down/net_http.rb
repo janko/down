@@ -180,7 +180,8 @@ module Down
 
         # do not leak credentials on redirect
         unless auth_on_redirect
-          headers.delete("Authorization")
+          delete_header(headers, "Authorization")
+          delete_header(headers, "Proxy-Authorization") unless same_origin
           # basic authentication is kept only when the server redirects to a
           # relative location on the same origin
           options.delete(:http_basic_authentication) unless relative && same_origin
@@ -332,14 +333,27 @@ module Down
     # if the value is nil or empty.
     #: (Hash[Symbol | String, untyped] headers, String? value) -> void
     def set_cookie_header(headers, value)
-      headers.delete_if { |name, _| cookie_header?(name) }
+      delete_header(headers, "Cookie")
       headers["Cookie"] = value unless value.nil? || value.empty?
     end
 
     # Returns whether the given header name is the Cookie header.
     #: (untyped name) -> bool
     def cookie_header?(name)
-      name.is_a?(String) && name.casecmp?("Cookie")
+      header_name?(name, "Cookie")
+    end
+
+    # Removes the given header from the headers, matching names the way
+    # Net::HTTP does, case-insensitively and regardless of String or Symbol.
+    #: (Hash[Symbol | String, untyped] headers, String name) -> void
+    def delete_header(headers, name)
+      headers.delete_if { |key, _| header_name?(key, name) }
+    end
+
+    # Returns whether the given header key refers to the given header name.
+    #: (untyped key, String name) -> bool
+    def header_name?(key, name)
+      (key.is_a?(String) || key.is_a?(Symbol)) && key.to_s.casecmp?(name)
     end
 
     # Returns whether the given URIs have the same scheme, host and port.

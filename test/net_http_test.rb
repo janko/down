@@ -594,6 +594,27 @@ describe Down do
       assert_nil JSON.parse(io.read)["headers"]["Authorization"]
     end
 
+    it "removes Authorization header on redirects regardless of name case or type" do
+      [{ "authorization" => "Bearer secret" }, { "AUTHORIZATION" => "Bearer secret" }, { authorization: "Bearer secret" }, { "Authorization": "Bearer secret" }].each do |headers|
+        response = Down::NetHttp.open("#{$httpbin}/redirect-to?url=#{CGI.escape(cross_origin_url)}", headers: headers)
+        assert_nil JSON.parse(response.read)["headers"]["Authorization"]
+      end
+    end
+
+    it "removes Cookie header on cross-origin redirects regardless of name case or type" do
+      [{ "COOKIE" => "user=value" }, { cookie: "user=value" }, { "Cookie": "user=value" }].each do |headers|
+        response = Down::NetHttp.open("#{$httpbin}/redirect-to?url=#{CGI.escape(cross_origin_url)}", headers: headers)
+        assert_nil JSON.parse(response.read)["headers"]["Cookie"]
+      end
+    end
+
+    it "removes Proxy-Authorization header on cross-origin redirects" do
+      [{ "Proxy-Authorization" => "Basic secret" }, { "proxy-authorization": "Basic secret" }].each do |headers|
+        response = Down::NetHttp.open("#{$httpbin}/redirect-to?url=#{CGI.escape(cross_origin_url)}", headers: headers)
+        assert_nil JSON.parse(response.read)["headers"]["Proxy-Authorization"]
+      end
+    end
+
     it "removes Basic Auth credentials header on absolute redirects" do
       io = Down::NetHttp.open("#{$httpbin.sub("http://", '\0user:password@')}/absolute-redirect/1", )
       assert_nil JSON.parse(io.read)["headers"]["Authorization"]

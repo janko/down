@@ -399,8 +399,11 @@ targets by default:
 * basic authentication credentials (from the URL or
   `:http_basic_authentication`) are removed on redirects to an absolute URL,
   and kept only when the server redirects to a relative location
-* the `Cookie` header is removed on redirects to a different origin (scheme,
-  host and port)
+* the `Cookie` and `Proxy-Authorization` headers are removed on redirects to a
+  different origin (scheme, host and port)
+
+Header names are matched case-insensitively, and can be given as Strings or
+Symbols.
 
 Cookies set by a redirect response are forwarded only when the redirect stays
 on the same origin.

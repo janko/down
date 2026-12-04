@@ -85,6 +85,15 @@ module Down
     # : (untyped name) -> bool
     def cookie_header?: (untyped name) -> bool
 
+    # Removes the given header from the headers, matching names the way
+    # Net::HTTP does, case-insensitively and regardless of String or Symbol.
+    # : (Hash[Symbol | String, untyped] headers, String name) -> void
+    def delete_header: (Hash[Symbol | String, untyped] headers, String name) -> void
+
+    # Returns whether the given header key refers to the given header name.
+    # : (untyped key, String name) -> bool
+    def header_name?: (untyped key, String name) -> bool
+
     # Returns whether the given URIs have the same scheme, host and port.
     # : (URI::Generic uri, URI::Generic other_uri) -> bool
     def same_origin?: (URI::Generic uri, URI::Generic other_uri) -> bool

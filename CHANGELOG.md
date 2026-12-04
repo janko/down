@@ -1,3 +1,9 @@
+## HEAD
+
+* Remove `Authorization` and `Cookie` headers on redirects in `Down::NetHttp` regardless of the header name's case or whether it's a String or Symbol, which previously leaked them to the redirect target (reported by @Tibic4) (@janko)
+
+* Remove `Proxy-Authorization` header on cross-origin redirects in `Down::NetHttp`, unless `:auth_on_redirect` is set (reported by @Tibic4) (@janko)
+
 ## 6.1.1 (2026-12-03)
 
 * Raise `ArgumentError` in `Down::NetHttp` and `Down::Httpx` when `allow_private: false` is combined with a proxy, like `Down::Http` already did, as the proxy resolves the host itself, which bypasses the address check. `Down::Httpx` previously checked the address of the proxy instead of the host (@janko)
