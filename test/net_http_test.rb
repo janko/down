@@ -134,16 +134,6 @@ describe Down do
       assert_match(/my-file.*\.txt\z/, tempfile.path)
     end
 
-    it "accepts an URI object" do
-      tempfile = Down::NetHttp.download(URI("#{$httpbin}/bytes/100"))
-      assert_equal 100, tempfile.size
-    end
-
-    it "uses a default User-Agent" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/user-agent")
-      assert_equal "Down/#{Down::VERSION}", JSON.parse(tempfile.read)["user-agent"]
-    end
-
     it "accepts max size" do
       error = assert_raises(Down::TooLarge) do
         Down::NetHttp.download("#{$httpbin}/bytes/10", max_size: 5)
@@ -173,114 +163,6 @@ describe Down do
         progress_proc: ->(n) { (@progress ||= []) << n }
 
       assert_equal [10, 20, 30, 40, 50, 60, 70, 80, 90, 100], @progress
-    end
-
-    it "detects and applies basic authentication from URL" do
-      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/basic-auth/user/password")
-      assert_equal true, JSON.parse(tempfile.read)["authenticated"]
-    end
-
-    it "follows redirects" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/redirect/1")
-      assert_equal "#{$httpbin}/get", JSON.parse(tempfile.read)["url"]
-      tempfile = Down::NetHttp.download("#{$httpbin}/redirect/2")
-      assert_equal "#{$httpbin}/get", JSON.parse(tempfile.read)["url"]
-      assert_raises(Down::TooManyRedirects) { Down::NetHttp.download("#{$httpbin}/redirect/3") }
-
-      tempfile = Down::NetHttp.download("#{$httpbin}/redirect/3", max_redirects: 3)
-      assert_equal "#{$httpbin}/get", JSON.parse(tempfile.read)["url"]
-      assert_raises(Down::TooManyRedirects) { Down::NetHttp.download("#{$httpbin}/redirect/4", max_redirects: 3) }
-
-      tempfile = Down::NetHttp.download("#{$httpbin}/absolute-redirect/1")
-      assert_equal "#{$httpbin}/get", JSON.parse(tempfile.read)["url"]
-      tempfile = Down::NetHttp.download("#{$httpbin}/relative-redirect/1")
-      assert_equal "#{$httpbin}/get", JSON.parse(tempfile.read)["url"]
-
-    end
-
-    it "forwards cookies on same-origin redirects without attributes" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/cookies/set?foo=bar&baz=quux", headers: { "Cookie" => "user=value; foo=old" })
-      assert_equal "user=value; foo=bar; baz=quux", JSON.parse(tempfile.read)["headers"]["Cookie"]
-    end
-
-    it "doesn't forward cookies on cross-origin redirects" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/cookies/set?session=injected&admin=true&url=#{CGI.escape(cross_origin_url)}")
-      assert_nil JSON.parse(tempfile.read)["headers"]["Cookie"]
-    end
-
-    it "doesn't forward cookies collected on same-origin redirects to other origins" do
-      target = "#{$httpbin}/redirect-to?url=#{CGI.escape(cross_origin_url)}"
-      tempfile = Down::NetHttp.download("#{$httpbin}/cookies/set?session=injected&url=#{CGI.escape(target)}", headers: { "Cookie" => "user=value" }, auth_on_redirect: true)
-      assert_equal "user=value", JSON.parse(tempfile.read)["headers"]["Cookie"]
-    end
-
-    it "removes Cookie header on cross-origin redirects" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/redirect-to?url=#{CGI.escape(cross_origin_url)}", headers: { "cookie" => "user=value" })
-      assert_nil JSON.parse(tempfile.read)["headers"]["Cookie"]
-    end
-
-    it "preserves Cookie header on cross-origin redirects, when asked" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/redirect-to?url=#{CGI.escape(cross_origin_url)}", headers: { "Cookie" => "user=value" }, auth_on_redirect: true)
-      assert_equal "user=value", JSON.parse(tempfile.read)["headers"]["Cookie"]
-    end
-
-    it "removes Authorization header on  redirects" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/redirect/1", headers: {"Authorization" => "Basic dXNlcjpwYXNzd29yZA=="})
-      assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
-    end
-
-    it "removes Basic Auth credentials header on absolute redirects" do
-      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/absolute-redirect/1", )
-      assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
-
-      tempfile = Down::NetHttp.download("#{$httpbin}/absolute-redirect/1", http_basic_authentication: ["user", "password"])
-      assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
-    end
-
-    it "preserves Basic Auth credentials header on relative redirects" do
-      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/relative-redirect/1", )
-      assert_equal "Basic dXNlcjpwYXNzd29yZA==", JSON.parse(tempfile.read)["headers"]["Authorization"]
-    end
-
-    it "removes Basic Auth credentials header on relative redirects to another host" do
-      location = cross_origin_url.sub("http:", "") # network-path reference
-      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/redirect-to?url=#{CGI.escape(location)}")
-      assert_nil JSON.parse(tempfile.read)["headers"]["Authorization"]
-    end
-
-    it "preserves Authorization header on redirect, when asked" do
-      tempfile = Down::NetHttp.download("#{$httpbin.sub("http://", '\0user:password@')}/redirect/1", auth_on_redirect:true )
-      assert_equal "Basic dXNlcjpwYXNzd29yZA==", JSON.parse(tempfile.read)["headers"]["Authorization"]
-    end
-
-    # I don't know how to test that the proxy is actually used
-    it "accepts proxy" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/bytes/100", proxy: $httpbin)
-      assert_equal 100, tempfile.size
-
-      tempfile = Down::NetHttp.download("#{$httpbin}/bytes/100", proxy: $httpbin.sub("http://", '\0user:password@'))
-      assert_equal 100, tempfile.size
-
-      tempfile = Down::NetHttp.download("#{$httpbin}/bytes/100", proxy: URI($httpbin.sub("http://", '\0user:password@')))
-      assert_equal 100, tempfile.size
-    end
-
-    it "accepts request headers" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/headers", headers: { "Key" => "Value" })
-      assert_equal "Value", JSON.parse(tempfile.read)["headers"]["Key"]
-    end
-
-    it "accepts :http_basic_authentication option" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/basic-auth/user/password", http_basic_authentication: ["user", "password"])
-      assert_equal true, JSON.parse(tempfile.read)["authenticated"]
-    end
-
-    it "accepts other proxy options" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/bytes/100", proxy: false)
-      assert_equal 100, tempfile.size
-
-      tempfile = Down::NetHttp.download("#{$httpbin}/bytes/100", proxy_http_basic_authentication: [$httpbin, "user", "password"])
-      assert_equal 100, tempfile.size
     end
 
     it "adds #url and #headers" do
@@ -435,41 +317,6 @@ describe Down do
       assert_nil result
     end
 
-    it "raises on HTTP error responses" do
-      error = assert_raises(Down::NotFound) { Down::NetHttp.download("#{$httpbin}/status/404") }
-      assert_equal "404 Not Found", error.message
-      assert_kind_of Net::HTTPResponse, error.response
-
-      error = assert_raises(Down::ClientError) { Down::NetHttp.download("#{$httpbin}/status/403") }
-      assert_equal "403 Forbidden", error.message
-      assert_kind_of Net::HTTPResponse, error.response
-
-      error = assert_raises(Down::ServerError) { Down::NetHttp.download("#{$httpbin}/status/500") }
-      assert_equal "500 Internal Server Error", error.message
-      assert_kind_of Net::HTTPResponse, error.response
-
-      error = assert_raises(Down::ServerError) { Down::NetHttp.download("#{$httpbin}/status/599") }
-      assert_equal "599 Custom", error.message
-      assert_kind_of Net::HTTPResponse, error.response
-
-      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/status/999") }
-      assert_equal "999 Custom", error.message
-      assert_kind_of Net::HTTPResponse, error.response
-    end
-
-    it "raises on not modified" do
-      error = assert_raises(Down::NotModified) { Down::NetHttp.download("#{$httpbin}/status/304") }
-      assert_equal "304 Not Modified", error.message
-      assert_kind_of Net::HTTPNotModified, error.response
-    end
-
-    it "closes the connection on HTTP error responses" do
-      Net::HTTP.any_instance.expects(:do_finish).times(2)
-
-      assert_raises(Down::NotFound) { Down::NetHttp.download("#{$httpbin}/status/404") }
-      assert_raises(Down::NotModified) { Down::NetHttp.download("#{$httpbin}/status/304") }
-    end
-
     it "closes the connection when download fails" do
       Down::ChunkedIO.any_instance.expects(:close).once
 
@@ -484,68 +331,6 @@ describe Down do
       assert_raises(Errno::ENOSPC) do
         Down::NetHttp.download("#{$httpbin}/bytes/100", content_length_proc: -> (*) { raise Errno::ENOSPC })
       end
-    end
-
-    it "follows redirects with any status" do
-      [300, 301, 302, 303, 307, 308].each do |status|
-        tempfile = Down::NetHttp.download("#{$httpbin}/redirect-to?status_code=#{status}&url=#{CGI.escape("#{$httpbin}/get")}")
-        assert_equal "#{$httpbin}/get", tempfile.url
-      end
-    end
-
-    it "doesn't follow 305 Use Proxy responses" do
-      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/redirect-to?status_code=305&url=#{CGI.escape("#{$httpbin}/get")}") }
-      assert_equal "305 Use Proxy", error.message
-    end
-
-    it "raises response error on redirects without location" do
-      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/status/302") }
-      assert_equal "302 Found", error.message
-      assert_kind_of Net::HTTPRedirection, error.response
-    end
-
-    it "accepts non-escaped URLs" do
-      tempfile = Down::NetHttp.download("#{$httpbin}/etag/foo bar")
-      assert_equal "foo bar", tempfile.headers["Etag"]
-    end
-
-    it "only normalizes URLs when URI says the URL is invalid" do
-      url = "#{$httpbin}/etag/2ELk8hUpTC2wqJ%2BZ%25GfTFA.jpg"
-      tempfile = Down::NetHttp.download(url)
-      assert_equal url, tempfile.url
-    end
-
-    it "accepts :uri_normalizer" do
-      assert_raises(Down::InvalidUrl) do
-        Down::NetHttp.download("#{$httpbin}/etag/foo bar", uri_normalizer: -> (uri) { uri })
-      end
-    end
-
-    it "raises on invalid URLs" do
-      assert_raises(Down::InvalidUrl) { Down::NetHttp.download("foo://example.org") }
-      assert_raises(Down::InvalidUrl) { Down::NetHttp.download("| ls") }
-    end
-
-    it "raises on invalid redirect url" do
-      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/redirect-to?url=#{CGI.escape("ftp://localhost/file.txt")}") }
-      assert_equal "Invalid Redirect URI: ftp://localhost/file.txt", error.message
-      assert_kind_of Net::HTTPRedirection, error.response
-
-      error = assert_raises(Down::ResponseError) { Down::NetHttp.download("#{$httpbin}/redirect-to?url=#{CGI.escape("http://exa mple.com")}") }
-      assert_equal "Invalid Redirect URI: http://exa mple.com", error.message
-      assert_kind_of Net::HTTPRedirection, error.response
-    end
-
-    it "raises on connection errors" do
-      assert_raises(Down::ConnectionError) { Down::NetHttp.download("http://localhost:9999") }
-    end
-
-    it "raises on timeout errors" do
-      assert_raises(Down::TimeoutError) { Down::NetHttp.download("#{$httpbin}/delay/0.5", read_timeout: 0, open_timeout: 0) }
-    end
-
-    it "doesn't trip up on unknown response status" do
-      assert_raises(Down::ClientError) { Down::NetHttp.download("#{$httpbin}/status/444") }
     end
   end
 
@@ -584,6 +369,19 @@ describe Down do
       assert_equal "#{$httpbin}/get", JSON.parse(io.read)["url"]
     end
 
+    it "follows redirects with any status" do
+      [300, 301, 302, 303, 307, 308].each do |status|
+        io = Down::NetHttp.open("#{$httpbin}/redirect-to?status_code=#{status}&url=#{CGI.escape("#{$httpbin}/get")}")
+        assert_equal URI("#{$httpbin}/get"), io.data[:response].uri
+      end
+    end
+
+    it "raises response error on redirects without location" do
+      error = assert_raises(Down::ResponseError) { Down::NetHttp.open("#{$httpbin}/status/302") }
+      assert_equal "302 Found", error.message
+      assert_kind_of Net::HTTPRedirection, error.response
+    end
+
     it "doesn't follow 305 Use Proxy responses" do
       error = assert_raises(Down::ResponseError) { Down::NetHttp.open("#{$httpbin}/redirect-to?status_code=305&url=#{CGI.escape("#{$httpbin}/get")}") }
       assert_equal "305 Use Proxy", error.message
@@ -617,6 +415,15 @@ describe Down do
 
     it "removes Basic Auth credentials header on absolute redirects" do
       io = Down::NetHttp.open("#{$httpbin.sub("http://", '\0user:password@')}/absolute-redirect/1", )
+      assert_nil JSON.parse(io.read)["headers"]["Authorization"]
+
+      io = Down::NetHttp.open("#{$httpbin}/absolute-redirect/1", http_basic_authentication: ["user", "password"])
+      assert_nil JSON.parse(io.read)["headers"]["Authorization"]
+    end
+
+    it "removes Basic Auth credentials header on relative redirects to another host" do
+      location = cross_origin_url.sub("http:", "") # network-path reference
+      io = Down::NetHttp.open("#{$httpbin.sub("http://", '\0user:password@')}/redirect-to?url=#{CGI.escape(location)}")
       assert_nil JSON.parse(io.read)["headers"]["Authorization"]
     end
 
@@ -779,6 +586,14 @@ describe Down do
       assert_equal 100, io.size
     end
 
+    it "accepts other proxy options" do
+      io = Down::NetHttp.open("#{$httpbin}/bytes/100", proxy: false)
+      assert_equal 100, io.size
+
+      io = Down::NetHttp.open("#{$httpbin}/bytes/100", proxy_http_basic_authentication: [$httpbin, "user", "password"])
+      assert_equal 100, io.size
+    end
+
     it "accepts :http_basic_authentication_option" do
       io = Down::NetHttp.open("#{$httpbin}/basic-auth/user/password", http_basic_authentication: ["user", "password"])
       assert_equal true, JSON.parse(io.read)["authenticated"]
@@ -814,18 +629,40 @@ describe Down do
     end
 
     it "raises on HTTP error responses" do
-      error = assert_raises(Down::ClientError) { Down::NetHttp.open("#{$httpbin}/status/404") }
+      error = assert_raises(Down::NotFound) { Down::NetHttp.open("#{$httpbin}/status/404") }
       assert_equal "404 Not Found", error.message
+      assert_kind_of Net::HTTPResponse, error.response
+
+      error = assert_raises(Down::ClientError) { Down::NetHttp.open("#{$httpbin}/status/403") }
+      assert_equal "403 Forbidden", error.message
       assert_kind_of Net::HTTPResponse, error.response
 
       error = assert_raises(Down::ServerError) { Down::NetHttp.open("#{$httpbin}/status/500") }
       assert_equal "500 Internal Server Error", error.message
       assert_kind_of Net::HTTPResponse, error.response
+
+      error = assert_raises(Down::ServerError) { Down::NetHttp.open("#{$httpbin}/status/599") }
+      assert_equal "599 Custom", error.message
+      assert_kind_of Net::HTTPResponse, error.response
+
+      error = assert_raises(Down::ResponseError) { Down::NetHttp.open("#{$httpbin}/status/999") }
+      assert_equal "999 Custom", error.message
+      assert_kind_of Net::HTTPResponse, error.response
+    end
+
+    it "doesn't trip up on unknown response status" do
+      assert_raises(Down::ClientError) { Down::NetHttp.open("#{$httpbin}/status/444") }
     end
 
     it "accepts non-escaped URLs" do
       io = Down::NetHttp.open("#{$httpbin}/etag/foo bar")
       assert_equal "foo bar", io.data[:headers]["Etag"]
+    end
+
+    it "only normalizes URLs when URI says the URL is invalid" do
+      url = "#{$httpbin}/etag/2ELk8hUpTC2wqJ%2BZ%25GfTFA.jpg"
+      io = Down::NetHttp.open(url)
+      assert_equal URI(url), io.data[:response].uri
     end
 
     it "accepts :uri_normalizer" do
@@ -836,11 +673,16 @@ describe Down do
 
     it "raises on invalid URLs" do
       assert_raises(Down::InvalidUrl) { Down::NetHttp.open("foo://example.org") }
+      assert_raises(Down::InvalidUrl) { Down::NetHttp.open("| ls") }
     end
 
     it "raises on invalid redirect url" do
       error = assert_raises(Down::ResponseError) { Down::NetHttp.open("#{$httpbin}/redirect-to?url=#{CGI.escape("ftp://localhost/file.txt")}") }
       assert_equal "Invalid Redirect URI: ftp://localhost/file.txt", error.message
+      assert_kind_of Net::HTTPRedirection, error.response
+
+      error = assert_raises(Down::ResponseError) { Down::NetHttp.open("#{$httpbin}/redirect-to?url=#{CGI.escape("http://exa mple.com")}") }
+      assert_equal "Invalid Redirect URI: http://exa mple.com", error.message
       assert_kind_of Net::HTTPRedirection, error.response
     end
 
