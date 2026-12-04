@@ -1,4 +1,4 @@
-## HEAD
+## 6.1.2 (2026-12-04)
 
 * Remove `Authorization` and `Cookie` headers on redirects in `Down::NetHttp` regardless of the header name's case or whether it's a String or Symbol, which previously leaked them to the redirect target (reported by @Tibic4) (@janko)
 
