@@ -144,8 +144,10 @@ module Down
       end
       client = block.call(client) if block
 
-      # the :ssrf_filter plugin checks addresses of the proxy instead of the
-      # host, and the :proxy plugin also uses proxies from environment
+      # when a request goes through a proxy, the :ssrf_filter plugin checks
+      # the address of the proxy instead of the host (HTTPX < 1.9.3) or skips
+      # filtering altogether (HTTPX >= 1.9.3), since the proxy resolves the
+      # host itself; the :proxy plugin also uses proxies from environment
       # variables, so fail loudly instead of making a request we cannot check
       if !allow_private && (options.key?(:proxy) || client.class.default_options.respond_to?(:proxy))
         raise ArgumentError, "Down::Httpx doesn't support disabling the :allow_private option when using a proxy"
