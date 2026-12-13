@@ -1,4 +1,4 @@
-## HEAD
+## 6.1.3 (2026-12-14)
 
 * Don't read the body of redirects in `Down::NetHttp`, which Net::HTTP previously read and decompressed into memory in full regardless of `:max_size` (reported by @p4ck4g3) (@janko)
 
