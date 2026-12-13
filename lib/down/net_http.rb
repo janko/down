@@ -224,13 +224,14 @@ module Down
         http.request(request) do |response|
           response.uri = uri # not set for requests created from a path
 
-          unless redirect?(response)
-            yield response
-            # In certain cases the caller wants to download only one portion
-            # of the file and close the connection, so we tell Net::HTTP that
-            # it shouldn't continue retrieving it.
-            response.instance_variable_set("@read", true)
-          end
+          yield response unless redirect?(response)
+
+          # Tell Net::HTTP not to read the rest of the body, as the caller may
+          # have wanted only a portion of it. Redirect bodies are never read,
+          # as they're not limited by :max_size, and Net::HTTP would otherwise
+          # read and decompress them into memory in full. The connection is
+          # closed afterwards, so it doesn't need to be drained.
+          response.instance_variable_set("@read", true)
         end
       ensure
         http.finish

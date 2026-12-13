@@ -376,6 +376,11 @@ describe Down do
       end
     end
 
+    it "doesn't read the body of redirects" do
+      tempfile = Down::NetHttp.download("#{$httpbin}/redirect-to-with-gzip-body?url=#{CGI.escape("#{$httpbin}/robots.txt")}")
+      assert_equal "User-agent: *\nDisallow: /deny\n", tempfile.read
+    end
+
     it "raises response error on redirects without location" do
       error = assert_raises(Down::ResponseError) { Down::NetHttp.open("#{$httpbin}/status/302") }
       assert_equal "302 Found", error.message

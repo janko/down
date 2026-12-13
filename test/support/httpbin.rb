@@ -83,6 +83,11 @@ class Httpbin
       url = req.GET["url"].to_s
       [req.GET.fetch("status_code", 302).to_i, { "Location" => url }, []]
 
+    # Redirect with a body that isn't valid gzip, which errors if it's decoded.
+    when "/redirect-to-with-gzip-body"
+      url = req.GET["url"].to_s
+      [302, { "Location" => url, "Content-Encoding" => "gzip" }, ["not a gzip"]]
+
     when "/cookies/set"
       params = req.GET.dup
       url = params.delete("url") || "/get"
