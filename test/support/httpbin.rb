@@ -164,6 +164,13 @@ class Httpbin
         [200, headers, [encoded]]
       end
 
+    when "/empty-gzip"
+      [200, { "Content-Encoding" => "gzip", "Content-Length" => "0" }, []]
+
+    # Body is shorter than the Content-Length it declares.
+    when "/truncated"
+      [200, { "Content-Length" => "10" }, ["abc"]]
+
     else
       [404, { "Content-Type" => "text/plain" }, ["Not Found"]]
     end

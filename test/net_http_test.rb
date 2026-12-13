@@ -12,16 +12,18 @@ require "openssl"
 require "tmpdir"
 
 describe Down do
-  # Serves a fixed raw HTTP response, for cases Puma won't produce.
-  def with_raw_server(response, host: "127.0.0.1")
-    server = TCPServer.new(host, 0)
+  # Serves a fixed raw HTTP response, for responses Puma won't produce (e.g.
+  # it drops Content-Length when Transfer-Encoding is set). Prefer adding an
+  # endpoint to test/support/httpbin.rb.
+  def with_raw_server(response)
+    server = TCPServer.new("127.0.0.1", 0)
     thread = Thread.new do
       socket = server.accept
       nil until [nil, "\r\n"].include?(socket.gets)
       socket.write(response)
       socket.close
     end
-    yield "http://#{host.include?(":") ? "[#{host}]" : host}:#{server.addr[1]}/"
+    yield "http://127.0.0.1:#{server.addr[1]}/"
   ensure
     thread&.kill
     server&.close
@@ -541,11 +543,9 @@ describe Down do
       end
 
       # an empty body stays empty after decoding
-      with_raw_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n") do |url|
-        io = Down::NetHttp.open(url)
-        assert_equal 0, io.size
-        assert_equal "", io.read
-      end
+      io = Down::NetHttp.open("#{$httpbin}/empty-gzip")
+      assert_equal 0, io.size
+      assert_equal "", io.read
     end
 
     it "doesn't report Content-Length as size when a Transfer-Encoding is present" do
@@ -751,9 +751,7 @@ describe Down do
       end
 
       it "raises connection error when body is shorter than Content-Length" do
-        with_raw_server("HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc") do |url|
-          assert_raises(Down::ConnectionError) { Down::NetHttp.send(method, url).read }
-        end
+        assert_raises(Down::ConnectionError) { Down::NetHttp.send(method, "#{$httpbin}/truncated").read }
       end
 
       it "accepts IPv6 hosts" do
@@ -763,9 +761,8 @@ describe Down do
           skip "IPv6 loopback is not available"
         end
 
-        with_raw_server("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc", host: "::1") do |url|
-          assert_equal "abc", Down::NetHttp.send(method, url).read
-        end
+        url = "#{$httpbin.sub("localhost", "[::1]")}/robots.txt"
+        assert_equal "User-agent: *\nDisallow: /deny\n", Down::NetHttp.send(method, url).read
       end
     end
 
